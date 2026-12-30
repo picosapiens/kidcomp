@@ -4,6 +4,21 @@ build_story_assets.py
 Generates 7 cartoon backgrounds, 210 transparent stickers (21 per category =
 3 full pages in Advanced Mode), and story_assets/manifest.json for KidStory.
 """
+# Copyright (C) 2026 Picosapiens
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://gnu.org>.
+
 
 import json
 import math
@@ -89,12 +104,14 @@ def draw_backgrounds():
     img = Image.new("RGB", (BG_W, BG_H), "#AED6F1")
     d = ImageDraw.Draw(img)
     d.rectangle([0, 290, BG_W, BG_H], fill="#58D68D")
+    # Central wall & battlements bounded cleanly between the two side towers (x=265..500)
     d.rectangle([230, 155, 520, 295], fill="#BDC3C7", outline=INK, width=3)
+    for cx in range(272, 485, 32):
+        d.rectangle([cx, 138, cx + 18, 156], fill="#BDC3C7", outline=INK, width=2)
+    # Left & right flanking towers drawn in front
     for tx in [210, 500]:
         d.rectangle([tx, 115, tx + 55, 295], fill="#AEB6BF", outline=INK, width=3)
         d.polygon([(tx - 6, 115), (tx + 27, 68), (tx + 61, 115)], fill="#C0392B", outline=INK)
-    for cx in range(235, 515, 32):
-        d.rectangle([cx, 138, cx + 18, 156], fill="#BDC3C7", outline=INK, width=2)
     d.chord([335, 210, 415, 375], 180, 360, fill="#6E2C00", outline=INK, width=3)
     img.save(os.path.join(BG_DIR, "castle.png"))
 
@@ -1494,9 +1511,34 @@ def draw_prop(pid, out_path):
         d.ellipse([56, 23, 60, 27], fill=INK)
         d.arc([64, 32, 81, 40], 10, 170, fill=INK, width=2)
     elif pid == "princess":
-        d.polygon([(48, 38), (74, 88), (22, 88)], fill="#EC7063", outline=INK, width=3)
-        d.ellipse([32, 16, 64, 46], fill="#FAD7A0", outline=INK, width=3)
-        d.polygon([(36, 18), (42, 8), (48, 16), (54, 8), (60, 18)], fill="#F1C40F", outline=INK)
+        # Flowing golden curls behind head & shoulders
+        d.ellipse([24, 14, 72, 58], fill="#F7DC6F", outline=INK, width=2)
+        d.ellipse([20, 32, 34, 52], fill="#F4D03F", outline=INK, width=2)
+        d.ellipse([62, 32, 76, 52], fill="#F4D03F", outline=INK, width=2)
+
+        # Puffed pink sleeves & slender arms
+        d.ellipse([21, 42, 35, 54], fill="#F5B7B1", outline=INK, width=2)
+        d.ellipse([61, 42, 75, 54], fill="#F5B7B1", outline=INK, width=2)
+        d.line([(26, 51), (18, 67)], fill="#FAD7A0", width=5)
+        d.line([(70, 51), (78, 67)], fill="#FAD7A0", width=5)
+
+        # Layered rose-pink ballgown with ruffled hem & scalloped peplum overskirt
+        d.polygon([(35, 42), (61, 42), (78, 88), (18, 88)], fill="#EC7063", outline=INK)
+        d.polygon([(20, 80), (76, 80), (78, 88), (18, 88)], fill="#F5B7B1", outline=INK)
+        d.polygon([(35, 42), (61, 42), (66, 62), (48, 57), (30, 62)], fill="#F1948A", outline=INK)
+        d.line([(36, 55), (60, 55)], fill="#F1C40F", width=2)
+
+        # Head, parted blonde bangs, big eyes, rosy cheeks, smile, and delicate tiara
+        d.ellipse([32, 16, 64, 46], fill="#FAD7A0", outline=INK, width=2)
+        d.chord([32, 15, 64, 30], 180, 360, fill="#F7DC6F", outline=INK, width=2)
+        d.ellipse([40, 27, 45, 32], fill=INK)
+        d.ellipse([51, 27, 56, 32], fill=INK)
+        d.ellipse([36, 32, 41, 36], fill="#F5B7B1")
+        d.ellipse([55, 32, 60, 36], fill="#F5B7B1")
+        d.arc([43, 33, 53, 40], 15, 165, fill=INK, width=2)
+        # Delicate gold princess tiara with pink gem
+        d.polygon([(36, 18), (41, 9), (48, 15), (55, 9), (60, 18)], fill="#F1C40F", outline=INK)
+        d.ellipse([46, 13, 50, 17], fill="#EC7063")
     elif pid == "knight":
         d.rounded_rectangle([30, 44, 66, 82], radius=8, fill="#BDC3C7", outline=INK, width=3)
         d.ellipse([30, 14, 66, 48], fill="#AEB6BF", outline=INK, width=3)
@@ -1570,9 +1612,33 @@ def draw_prop(pid, out_path):
     elif pid == "gem":
         d.polygon([(30, 24), (66, 24), (82, 44), (48, 82), (14, 44)], fill="#5DADE2", outline=INK, width=3)
     elif pid == "adv_wizard":
-        d.polygon([(48, 8), (74, 42), (22, 42)], fill="#5B2C6F", outline=INK, width=3)
-        d.ellipse([30, 40, 66, 76], fill="#FAD7A0", outline=INK, width=2)
-        d.polygon([(30, 62), (66, 62), (48, 90)], fill="#ECF0F1", outline=INK)
+        # Flowing purple wizard robe, wide sleeves & golden sash
+        d.line([(32, 48), (16, 62)], fill="#5B2C6F", width=9)
+        d.line([(64, 48), (80, 58)], fill="#5B2C6F", width=9)
+        d.ellipse([12, 58, 20, 66], fill="#FAD7A0", outline=INK, width=1)
+        d.ellipse([76, 54, 84, 62], fill="#FAD7A0", outline=INK, width=1)
+
+        d.polygon([(32, 44), (64, 44), (74, 88), (22, 88)], fill="#5B2C6F", outline=INK)
+        d.rectangle([31, 60, 65, 66], fill="#F1C40F", outline=INK, width=2)
+        # Gold stars on wizard robe
+        for sx, sy in [(38, 76), (56, 72)]:
+            d.polygon([(sx, sy - 4), (sx + 1, sy - 1), (sx + 4, sy), (sx + 1, sy + 1),
+                       (sx, sy + 4), (sx - 1, sy + 1), (sx - 4, sy), (sx - 1, sy - 1)], fill="#F1C40F")
+
+        # Magic wooden staff with glowing cyan orb in right hand
+        d.line([(80, 88), (80, 26)], fill="#7E5109", width=4)
+        d.ellipse([73, 16, 87, 30], fill="#5DADE2", outline=INK, width=2)
+        d.ellipse([76, 19, 80, 23], fill="#FFFFFF")
+
+        # Head, eyes, flowing white beard & wide-brimmed starry wizard hat
+        d.ellipse([32, 22, 64, 52], fill="#FAD7A0", outline=INK, width=2)
+        d.ellipse([40, 32, 45, 37], fill=INK)
+        d.ellipse([51, 32, 56, 37], fill=INK)
+        d.polygon([(31, 39), (65, 39), (48, 72)], fill="#ECF0F1", outline=INK)
+
+        d.ellipse([18, 22, 78, 32], fill="#4A235A", outline=INK, width=2)
+        d.polygon([(27, 26), (69, 26), (48, 4), (62, 10)], fill="#5B2C6F", outline=INK)
+        d.polygon([(48, 12), (50, 16), (54, 16), (51, 19), (52, 23), (48, 20), (44, 23), (45, 19), (42, 16), (46, 16)], fill="#F1C40F")
     elif pid == "adv_unicorn":
         # Full-body white unicorn with rainbow mane/tail, 4 legs, and golden horn
         d.polygon([(22, 48), (6, 66), (12, 76), (24, 62)], fill="#AF7AC5", outline=INK)
@@ -2279,7 +2345,7 @@ def build_all():
     # The first 8 items of each scene theme have adv=False so Simple Mode shows 8 stickers.
     themes = {
         "blank": {
-            "name": "Blank",
+            "name": "Basic",
             "props": [
                 ["sun", "Bright Sun", False],
                 ["cloud", "Fluffy Cloud", False],
@@ -2412,14 +2478,14 @@ def build_all():
             "name": "Castle",
             "props": [
                 ["dragon", "Green Dragon", False, False],
-                ["princess", "Princess", False, True],
+                ["queen", "Queen", False, True],
                 ["knight", "Brave Knight", False, False],
                 ["king", "King", False, True],
                 ["crown", "Gold Crown", False, False],
                 ["sword", "Silver Sword", False, False],
                 ["tower", "Castle Tower", False, False],
                 ["gem", "Blue Gem", False, False],
-                ["queen", "Queen", True, True],
+                ["princess", "Princess", True, True],
                 ["adv_wizard", "Wizard", True, True],
                 ["adv_unicorn", "Unicorn", True, False],
                 ["adv_shield", "Knight Shield", True, False],
@@ -2427,7 +2493,6 @@ def build_all():
                 ["adv_potion", "Magic Potion", True, False],
                 ["adv_banner", "Castle Flag", True, False],
                 ["adv_throne", "Royal Throne", True, False],
-                ["adv_goblet", "Gold Goblet", True, False],
                 ["adv_scroll", "Magic Scroll", True, False],
                 ["adv_key", "Golden Key", True, False],
                 ["adv_lantern", "Lantern", True, False],

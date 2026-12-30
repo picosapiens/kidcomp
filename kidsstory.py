@@ -8,6 +8,21 @@ Simplified Storybook Weaver-style application for 1024x600 32-bit antiX Linux.
 - Full-bleed Play Mode: plays voice recording if present, else speaks text with
   sentence- and word-level highlighting.
 """
+# Copyright (C) 2026 Picosapiens
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://gnu.org>.
+
 import copy
 from datetime import datetime
 import json
@@ -100,7 +115,6 @@ STARTERS = [
     },
 ]
 
-PEOPLE_IDS = {"princess", "king", "adv_wizard"}
 SKIN_BASE_RGB = (250, 215, 160)  # #FAD7A0
 SKIN_TONES = [
     (253, 235, 208),  # #FDEBD0 Fair
@@ -125,10 +139,6 @@ PROTECTED_RGBS = {
     (255, 253, 247), (236, 240, 241), (189, 195, 199), (149, 165, 166),
     (133, 193, 233), (174, 214, 241), (214, 234, 248), (93, 173, 226),
 }
-
-
-def is_person_prop(prop_id):
-    return prop_id.startswith("ppl_") or prop_id in PEOPLE_IDS
 
 
 def recolor_sticker_image(rgba_img, prop_id, color_idx, is_person=False):
@@ -231,6 +241,7 @@ class KidsStoryApp:
         self.selected_prop_idx = None
         self.pending_prop_id = None
         self.drag_offset = None
+        self._hover_after_id = None
 
         self.story_dir = None
         self.story_title = "My Story"
@@ -441,6 +452,12 @@ class KidsStoryApp:
             self.update_voice_controls()
 
     def stop_all_media(self):
+        if getattr(self, "_hover_after_id", None):
+            try:
+                self.root.after_cancel(self._hover_after_id)
+            except Exception:
+                pass
+            self._hover_after_id = None
         self.stop_recording(update_ui=False)
         self.stop_audio_playback()
         self.stop_speech()
@@ -512,12 +529,11 @@ class KidsStoryApp:
         if getattr(self, "resumed", False):
             self.speak(
                 f"Welcome back to {self.story_title}, page {self.page_idx + 1}! "
-                "Keep adding stickers or recording your story, or press Home to start a new one."
             )
         else:
             self.speak(
-                "Welcome to Kid Story! Choose Blank Page to start from scratch, "
-                "My Kid Paint Drawing to use one of your paintings, "
+                "Welcome to Story Writer! Choose Blank Page to start from scratch, "
+                "My Drawing to use one of your paintings, "
                 "or pick one of the Story Starters below."
             )
 
@@ -601,6 +617,131 @@ class KidsStoryApp:
         self.thumb_cache[key] = photo
         return photo
 
+    def get_blank_page_icon(self, size=(68, 68)):
+        key = ("blank_page_icon", size)
+        if key in self.thumb_cache:
+            return self.thumb_cache[key]
+        from PIL import ImageDraw
+        w, h = size
+        img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        d = ImageDraw.Draw(img)
+        # Crisp white storybook page with folded corner & ruling lines
+        d.polygon(
+            [(10, 6), (46, 6), (58, 18), (58, 62), (10, 62)],
+            fill="#FFFDF7",
+            outline="#1C2833",
+        )
+        d.polygon([(46, 6), (46, 18), (58, 18)], fill="#D5D8DC", outline="#1C2833")
+        for ly in (26, 36, 46):
+            d.line([(18, ly), (48, ly)], fill="#AED6F1", width=2)
+        # Yellow pencil angled across bottom-right
+        d.line([(36, 54), (58, 32)], fill="#F1C40F", width=6)
+        d.polygon([(32, 58), (35, 51), (39, 55)], fill="#FAD7A0", outline="#1C2833")
+        d.ellipse([56, 29, 62, 35], fill="#EC7063", outline="#1C2833", width=1)
+        photo = ImageTk.PhotoImage(img)
+        self.thumb_cache[key] = photo
+        return photo
+
+    def get_kidpaint_icon(self, size=(68, 68)):
+        key = ("kidpaint_icon", size)
+        if key in self.thumb_cache:
+            return self.thumb_cache[key]
+        from PIL import ImageDraw
+        w, h = size
+        img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        d = ImageDraw.Draw(img)
+        # Wooden artist palette with thumb hole
+        d.ellipse([6, 12, 60, 58], fill="#F5CBA7", outline="#1C2833", width=3)
+        d.ellipse([16, 38, 25, 47], fill="#2980B9", outline="#1C2833", width=2)
+        # Bright paint dabs (Red, Yellow, Green, Purple)
+        for px, py, col in [
+            (22, 23, "#E74C3C"),
+            (35, 19, "#F1C40F"),
+            (47, 25, "#2ECC71"),
+            (48, 39, "#9B59B6"),
+        ]:
+            d.ellipse([px - 5, py - 5, px + 5, py + 5], fill=col, outline="#1C2833", width=1)
+        # Angled paintbrush across palette
+        d.line([(30, 56), (58, 16)], fill="#7E5109", width=5)
+        d.polygon([(54, 18), (64, 8), (61, 22)], fill="#E67E22", outline="#1C2833")
+        photo = ImageTk.PhotoImage(img)
+        self.thumb_cache[key] = photo
+        return photo
+
+    def get_saved_stories_icon(self, size=(36, 32)):
+        key = ("saved_stories_icon", size)
+        if key in self.thumb_cache:
+            return self.thumb_cache[key]
+        from PIL import ImageDraw
+        w, h = size
+        img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        d = ImageDraw.Draw(img)
+        # Hardcover purple-and-gold open storybook
+        d.rounded_rectangle([2, 6, w - 3, h - 3], radius=3, fill="#F39C12", outline="#1C2833", width=2)
+        # Left & right curved cream book pages
+        mid = w // 2
+        d.polygon([(5, 6), (mid, 8), (mid, h - 5), (5, h - 7)], fill="#FFFDF7", outline="#1C2833")
+        d.polygon([(w - 6, 6), (mid, 8), (mid, h - 5), (w - 6, h - 7)], fill="#FEF9E7", outline="#1C2833")
+        # Mini story lines & red bookmark ribbon
+        for ly in (12, 17, 22):
+            d.line([(8, ly), (mid - 3, ly + 1)], fill="#85C1E9", width=1)
+            d.line([(mid + 3, ly + 1), (w - 9, ly)], fill="#85C1E9", width=1)
+        d.polygon([(mid + 2, 7), (mid + 6, 7), (mid + 6, 17), (mid + 4, 14), (mid + 2, 17)], fill="#E74C3C")
+        photo = ImageTk.PhotoImage(img)
+        self.thumb_cache[key] = photo
+        return photo
+
+    def get_play_story_icon(self, size=(28, 28)):
+        key = ("play_story_icon", size)
+        if key in self.thumb_cache:
+            return self.thumb_cache[key]
+        from PIL import ImageDraw
+        w, h = size
+        img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        d = ImageDraw.Draw(img)
+        # Bright emerald circle badge with bold white play triangle
+        d.ellipse([1, 1, w - 2, h - 2], fill="#27AE60", outline="#FFFDF7", width=2)
+        d.polygon(
+            [(10, 7), (22, h // 2), (10, h - 7)],
+            fill="#FFFDF7",
+            outline="#1E8449",
+        )
+        photo = ImageTk.PhotoImage(img)
+        self.thumb_cache[key] = photo
+        return photo
+
+    def _bind_hover_speech(self, widget, text, delay_ms=260):
+        def _maybe_speak():
+            try:
+                if widget.winfo_exists() and str(widget.cget("state")) != "disabled":
+                    self.speak(text)
+            except Exception:
+                pass
+
+        def on_enter(_event):
+            if getattr(self, "_hover_after_id", None):
+                try:
+                    self.root.after_cancel(self._hover_after_id)
+                except Exception:
+                    pass
+                self._hover_after_id = None
+            try:
+                if str(widget.cget("state")) == "disabled":
+                    return
+            except Exception:
+                return
+            self._hover_after_id = self.root.after(delay_ms, _maybe_speak)
+
+        def on_leave(_event):
+            if getattr(self, "_hover_after_id", None):
+                try:
+                    self.root.after_cancel(self._hover_after_id)
+                except Exception:
+                    pass
+                self._hover_after_id = None
+
+        widget.bind("<Enter>", on_enter, add="+")
+        widget.bind("<Leave>", on_leave, add="+")
 
     # ---------- UI Construction ----------
 
@@ -653,51 +794,85 @@ class KidsStoryApp:
             command=self.on_quit,
         ).pack(side="right", padx=16, pady=10)
 
-        tk.Button(
+        saved_icon = self.get_saved_stories_icon(size=(36, 32))
+        saved_btn = tk.Button(
             hdr,
             text="My Saved Stories",
+            image=saved_icon,
+            compound="left",
             font=("Sans", 12, "bold"),
             bg="#8E44AD",
             fg="white",
+            activebackground="#9B59B6",
             bd=0,
-            padx=16,
-            pady=8,
+            padx=14,
+            pady=6,
             takefocus=0,
             cursor="hand2",
             command=self.open_load_story_dialog,
-        ).pack(side="right", padx=6, pady=10)
+        )
+        saved_btn.image = saved_icon
+        saved_btn.pack(side="right", padx=6, pady=10)
+        self._bind_hover_speech(
+            saved_btn,
+            "My Saved Stories. Open a story you made earlier.",
+        )
 
         # Top Big Action Cards: Blank Page vs My KidPaint Drawing
         top_row = tk.Frame(self.start_frame, bg="#1F2D3D")
         top_row.pack(fill="x", padx=24, pady=(16, 10))
 
-        tk.Button(
+        blank_icon = self.get_blank_page_icon(size=(68, 68))
+        blank_btn = tk.Button(
             top_row,
             text="Blank Page\nStart with an empty page and build your own scene",
-            font=("Sans", 14, "bold"),
+            image=blank_icon,
+            compound="left",
+            anchor="w",
+            justify="left",
+            font=("Sans", 13, "bold"),
             bg="#27AE60",
             fg="white",
             activebackground="#2ECC71",
-            height=3,
+            padx=14,
+            pady=8,
             bd=0,
             takefocus=0,
             cursor="hand2",
             command=lambda: self.new_blank_story(silent=False),
-        ).pack(side="left", fill="x", expand=True, padx=(0, 10))
+        )
+        blank_btn.image = blank_icon
+        blank_btn.pack(side="left", fill="x", expand=True, padx=(0, 10))
+        self._bind_hover_speech(
+            blank_btn,
+            "Blank Page. Start with an empty page and build your own scene.",
+        )
 
-        tk.Button(
+        paint_icon = self.get_kidpaint_icon(size=(68, 68))
+        paint_btn = tk.Button(
             top_row,
-            text="My KidPaint Drawing\nUse one of the pictures you painted as the background",
-            font=("Sans", 14, "bold"),
+            text="My Drawing\nUse one of the pictures you painted as the background",
+            image=paint_icon,
+            compound="left",
+            anchor="w",
+            justify="left",
+            font=("Sans", 13, "bold"),
             bg="#2980B9",
             fg="white",
             activebackground="#3498DB",
-            height=3,
+            padx=14,
+            pady=8,
             bd=0,
             takefocus=0,
             cursor="hand2",
             command=self.open_kidspaint_gallery,
-        ).pack(side="left", fill="x", expand=True, padx=(10, 0))
+        )
+        paint_btn.image = paint_icon
+        paint_btn.pack(side="left", fill="x", expand=True, padx=(10, 0))
+        self._bind_hover_speech(
+            paint_btn,
+            "My Drawing. Use one of the pictures you painted as the background.",
+        )
 
         # Story Starters Section (paginated 2x2 grid; expansion starters appear on Page 2+)
         all_starters = list(STARTERS) + list(self.manifest.get("starters", []))
@@ -752,6 +927,10 @@ class KidsStoryApp:
                 )
                 card.image = thumb
                 card.grid(row=r, column=c, padx=8, pady=8, sticky="nsew")
+                self._bind_hover_speech(
+                    card,
+                    f"{st['title']}. {st['page']['text']}",
+                )
 
             grid.columnconfigure(0, weight=1)
             grid.columnconfigure(1, weight=1)
@@ -836,18 +1015,27 @@ class KidsStoryApp:
             "cursor": "hand2",
         }
 
-        tk.Button(
+        home_btn = tk.Button(
             self.top_bar, text="🏠 Home", bg="#3498DB", fg="white",
             font=("Sans", 13, "bold"), bd=0, relief="flat",
             padx=14, pady=7, takefocus=0, cursor="hand2",
             command=self.show_start_menu,
-        ).pack(side="left", padx=(8, 6), pady=6)
+        )
+        home_btn.pack(side="left", padx=(8, 6), pady=6)
+        self._bind_hover_speech(
+            home_btn,
+            "Home. Go back to the start menu.",
+        )
 
         self.undo_btn = tk.Button(
             self.top_bar, text="↶ Undo", bg="#E67E22", fg="white",
             state="disabled", command=self.undo_action, **btn_cfg
         )
         self.undo_btn.pack(side="left", padx=4, pady=8)
+        self._bind_hover_speech(
+            self.undo_btn,
+            "Undo last change.",
+        )
 
         # Page navigation cluster
         nav_frame = tk.Frame(self.top_bar, bg="#1F2D3D")
@@ -858,6 +1046,7 @@ class KidsStoryApp:
             command=self.prev_page, **btn_cfg
         )
         self.prev_btn.pack(side="left", padx=3)
+        self._bind_hover_speech(self.prev_btn, "Page back.")
 
         self.page_lbl = tk.Label(
             nav_frame, text="Page 1 / 1", bg="#1F2D3D", fg="#F7DC6F",
@@ -870,11 +1059,14 @@ class KidsStoryApp:
             command=self.next_page, **btn_cfg
         )
         self.next_btn.pack(side="left", padx=3)
+        self._bind_hover_speech(self.next_btn, "Page forward.")
 
-        tk.Button(
+        add_page_btn = tk.Button(
             nav_frame, text="+ Page", bg="#16A085", fg="white",
             command=self.add_page, **btn_cfg
-        ).pack(side="left", padx=4)
+        )
+        add_page_btn.pack(side="left", padx=4)
+        self._bind_hover_speech(add_page_btn, "New page.")
 
         # Right side buttons: Play Story, Mode, Help, Quit
         tk.Button(
@@ -894,10 +1086,31 @@ class KidsStoryApp:
         )
         self.speech_btn.pack(side="right", padx=4, pady=8)
 
-        tk.Button(
-            self.top_bar, text="Play Story", bg="#E67E22", fg="white",
-            command=self.enter_play_mode, **btn_cfg
-        ).pack(side="right", padx=6, pady=8)
+        play_icon = self.get_play_story_icon(size=(28, 28))
+        play_btn = tk.Button(
+            self.top_bar,
+            text=" Play Story",
+            image=play_icon,
+            compound="left",
+            font=("Sans", 13, "bold"),
+            bg="#E67E22",
+            fg="white",
+            activebackground="#F39C12",
+            activeforeground="white",
+            bd=2,
+            relief="raised",
+            padx=14,
+            pady=5,
+            takefocus=0,
+            cursor="hand2",
+            command=self.enter_play_mode,
+        )
+        play_btn.image = play_icon
+        play_btn.pack(side="right", padx=8, pady=6)
+        self._bind_hover_speech(
+            play_btn,
+            "Play Story.",
+        )
 
         # Main Editor Container
         self.editor_frame = tk.Frame(self.root, bg="#2B3A4A")
@@ -934,16 +1147,17 @@ class KidsStoryApp:
             "cursor": "hand2",
         }
         self.prop_action_btns = []
-        for label, cmd, col in [
-            ("➕ Bigger", lambda: self.modify_selected_prop(scale_delta=0.18), "#2980B9"),
-            ("➖ Smaller", lambda: self.modify_selected_prop(scale_delta=-0.18), "#2980B9"),
-            ("◐ Color", lambda: self.modify_selected_prop(cycle_color=True), "#D35400"),
-            ("⇄ Flip", lambda: self.modify_selected_prop(flip=True), "#16A085"),
-            ("⬆ Front", lambda: self.modify_selected_prop(bring_front=True), "#8E44AD"),
-            ("✖ Remove", self.delete_selected_prop, "#C0392B"),
+        for label, cmd, col, cue in [
+            ("➕ Bigger", lambda: self.modify_selected_prop(scale_delta=0.18), "#2980B9", "Make bigger."),
+            ("➖ Smaller", lambda: self.modify_selected_prop(scale_delta=-0.18), "#2980B9", "Make smaller."),
+            ("◐ Color", lambda: self.modify_selected_prop(cycle_color=True), "#D35400", "Change color."),
+            ("⇄ Flip", lambda: self.modify_selected_prop(flip=True), "#16A085", "Flip around."),
+            ("⬆ Front", lambda: self.modify_selected_prop(bring_front=True), "#8E44AD", "Bring to front."),
+            ("✖ Remove", self.delete_selected_prop, "#C0392B", "Remove sticker."),
         ]:
             b = tk.Button(self.prop_bar, text=label, bg=col, fg="white", command=cmd, **pbtn_cfg)
             b.pack(side="right", padx=2, pady=3)
+            self._bind_hover_speech(b, cue)
             self.prop_action_btns.append(b)
 
         # Stage Canvas fills remaining top-left area
@@ -1182,7 +1396,7 @@ class KidsStoryApp:
     def to_logic_xy(self, cx, cy):
         return (
             max(20, min(LOGIC_W - 20, int(cx * (LOGIC_W / max(1, self.stage_w))))),
-            max(20, min(LOGIC_H - 20, int(cy * (LOGIC_H / max(1, self.stage_h))))),
+            max(20, min(LOGIC_H - 6, int(cy * (LOGIC_H / max(1, self.stage_h))))),
         )
 
     def play_uh_oh(self):
@@ -1399,7 +1613,7 @@ class KidsStoryApp:
         for b in self.prop_action_btns:
             b.config(state="normal" if has_sel else "disabled")
 
-    def queue_prop_placement(self, prop_id):
+    def queue_prop_placement(self, prop_id, spawn_lx=None):
         if self.moving_prop:
             self.cancel_placement()
         self.push_undo()
@@ -1407,8 +1621,8 @@ class KidsStoryApp:
         start_color = random.randint(0, 4) if (prop_id in self.person_prop_ids) else 0
         new_item = {
             "id": prop_id,
-            "x": LOGIC_W // 2,
-            "y": LOGIC_H // 2,
+            "x": (LOGIC_W // 2) if spawn_lx is None else spawn_lx,
+            "y": LOGIC_H - 12,
             "scale": 1.0,
             "flip": False,
             "color_idx": start_color,
@@ -1630,7 +1844,7 @@ class KidsStoryApp:
             self.tray_page = 0
 
         # Scene Picker Button on the left of the tray with framed landscape icon
-        scene_icon = self.get_scene_button_icon(size=(48, 32))
+        scene_icon = self.get_scene_button_icon(size=(44, 30))
         scene_btn = tk.Button(
             self.tray_frame,
             image=scene_icon,
@@ -1643,7 +1857,7 @@ class KidsStoryApp:
             activeforeground="white",
             bd=2,
             relief="raised",
-            width=66,
+            width=60,
             height=62,
             takefocus=0,
             cursor="hand2",
@@ -1651,6 +1865,10 @@ class KidsStoryApp:
         )
         scene_btn.image = scene_icon
         scene_btn.pack(side="left", padx=(6, 6), pady=5)
+        self._bind_hover_speech(
+            scene_btn,
+            "Change background picture.",
+        )
 
         all_props = self.manifest["themes"][self.active_prop_tab]["props"]
         if self.advanced_mode:
@@ -1712,7 +1930,7 @@ class KidsStoryApp:
         for entry in page_items:
             pid, label = entry[0], entry[1]
             ppath = os.path.join(ASSETS_DIR, "props", f"{pid}.png")
-            thumb = self.get_icon_thumb(ppath, size=(42, 38))
+            thumb = self.get_icon_thumb(ppath, size=(40, 36))
             b = tk.Button(
                 self.tray_frame,
                 image=thumb,
@@ -1723,14 +1941,20 @@ class KidsStoryApp:
                 fg="#1C2833",
                 activebackground="#F9E79F",
                 bd=0,
-                width=66,
+                width=58,
                 height=62,
                 takefocus=0,
                 cursor="hand2",
                 command=lambda p=pid: self.queue_prop_placement(p),
             )
+            b.config(
+                command=lambda p=pid, btn=b: self.queue_prop_placement(
+                    p,
+                    self.to_logic_xy(btn.winfo_x() + btn.winfo_width() // 2, 0)[0],
+                )
+            )
             b.image = thumb
-            b.pack(side="left", padx=2, pady=5)
+            b.pack(side="left", padx=1, pady=5)
 
 
     def toggle_mode(self):
