@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+# Copyright (C) 2026 Picosapiens
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://gnu.org>.
+
+import fcntl
+import os
+import subprocess
+import sys
+import time
+import tkinter as tk
+
+try:
+    from PIL import Image, ImageTk
+    HAS_PIL = True
+except ImportError:
+    HAS_PIL = False
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+ICON_DIR = os.path.join(BASE_DIR, "icons")
+LOCK_FILE = "/tmp/kids-launcher.lock"
+
+# (Button Label, Icon Base Name, Launch Target, Is Python Script, Muted Tile Color)
+APPS = [
+    ("Paint",        "kidspaint",  "kidspaint.py",  True,  "#8E6C68"),  # Muted terracotta
+    ("Mouse",        "kidsmouse",  "kidsmouse.py",  True,  "#9A7B5C"),  # Warm clay
+    ("BamBam",       "bambam",     "bambam",        False, "#8F8258"),  # Soft ochre
+    ("Typewriter",   "kidstype",   "kidstype.py",   True,  "#5E8371"),  # Sage green
+    ("Story Writer", "kidsstory",  "kidsstory.py",  True,  "#5A7D82"),  # Dusty teal
+    ("Keyboard",     "kidskeyboard", "kidstyping.py", True,  "#5D738A"),  # Slate blue
+    ("Calc",         "kidscalc",   "kidscalc.py",   True,  "#746785"),  # Muted plum
+    ("Dictionary",   "kidsdict",   "kidsdict.py",   True,  "#566573"),  # Cool charcoal
+    ("Wikipedia",    "kidswiki",   "kidswiki.py",   True,  "#54728C"),  # Steel blue
+]
+
+BG_COLOR = "#252A30"
+TEXT_COLOR = "#F4F6F7"
+FULLSCREEN_EXTERNAL_APPS = {"ktuberling", "klettres"}
+GRID_COLS = 3
+ICON_SIZE = 72
+
+
+class KidsLauncher:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("Play Time")
+        self.root.configure(bg=BG_COLOR)
+        self.root.attributes("-fullscreen", True)
+
+        # Block accidental kid exits, allow parent exit via Ctrl+Shift+Q
+        self.root.bind("<Escape>", lambda e: "break")
+        self.root.bind_all("<Control-Shift-Q>", self.parent_exit)
+        self.root.bind_all("<Control-Shift-q>", self.parent_exit)
+
+        self.launching = False
+        self.icon_refs = []
+        self.build_ui()
+
+    def parent_exit(self, event=None):
+        self.root.destroy()
+
+    def load_icon(self, base_name):
+        """Loads <BASE_DIR>/icons/<base_name>.png (or .gif) scaled cleanly to ICON_SIZE."""
+        for ext in (".png", ".gif"):
+            path = os.path.join(ICON_DIR, base_name + ext)
+            if os.path.exists(path):
+                try:
+                    if HAS_PIL:
+                        img = Image.open(path).convert("RGBA")
+                        if img.size != (ICON_SIZE, ICON_SIZE):
+                            img = img.resize((ICON_SIZE, ICON_SIZE), Image.Resampling.LANCZOS)
+                        photo = ImageTk.PhotoImage(img)
+                    else:
+                        photo = tk.PhotoImage(file=path)
+                    self.icon_refs.append(photo)
+                    return photo
+                except Exception:
+                    pass
+        return None
+
+    def build_ui(self):
+        container = tk.Frame(self.root, bg=BG_COLOR)
+        container.pack(fill="both", expand=True, padx=24, pady=20)
+
+        # Hidden parent exit hotspot: triple-click top-right corner margin
+        exit_spot = tk.Label(self.root, text="", bg=BG_COLOR, width=3, height=1)
+        exit_spot.place(relx=1.0, rely=0.0, anchor="ne")
+        exit_spot.bind("<Triple-Button-1>", self.parent_exit)
+
+        rows = (len(APPS) + GRID_COLS - 1) // GRID_COLS
+        for r in range(rows):
+            container.grid_rowconfigure(r, weight=1, uniform="row")
+        for c in range(GRID_COLS):
+            container.grid_columnconfigure(c, weight=1, uniform="col")
+
+        for idx, (label, icon_name, target, is_py, color) in enumerate(APPS):
+            r = idx // GRID_COLS
+            c = idx % GRID_COLS
+            photo = self.load_icon(icon_name)
+
+            btn_kwargs = {
+                "text": label,
+                "font": ("Sans", 18, "bold"),
+                "fg": TEXT_COLOR,
+                "bg": color,
+                "activebackground": color,
+                "activeforeground": TEXT_COLOR,
+                "relief": "flat",
+                "highlightthickness": 2,
+                "highlightbackground": "#363D45",
+                "bd": 0,
+                "cursor": "hand2",
+                "takefocus": 0,
+                "command": lambda t=target, p=is_py: self.launch_app(t, p),
+            }
+            if photo is not None:
+                btn_kwargs["image"] = photo
+                btn_kwargs["compound"] = "top"
+                btn_kwargs["pady"] = 8
+
+            btn = tk.Button(container, **btn_kwargs)
+            btn.grid(row=r, column=c, sticky="nsew", padx=12, pady=12)
+
+    def _force_wmctrl_fullscreen(self, app_name):
+        for _ in range(32):
+            try:
+                res = subprocess.run(
+                    ["wmctrl", "-lx"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                )
+                if app_name.lower() in res.stdout.lower():
+                    time.sleep(0.2)
+                    subprocess.run(
+                        ["wmctrl", "-x", "-r", app_name, "-b", "add,fullscreen"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    return
+            except FileNotFoundError:
+                return
+            time.sleep(0.25)
+
+    def launch_app(self, target, is_py):
+        if self.launching:
+            return
+        self.launching = True
+
+        lock_fd = open(LOCK_FILE, "w")
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            lock_fd.close()
+            self.launching = False
+            return
+
+        if is_py:
+            script_path = os.path.join(BASE_DIR, target)
+            cmd = [sys.executable, script_path]
+        else:
+            cmd = [target]
+
+        self.root.withdraw()
+        self.root.update()
+
+        try:
+            proc = subprocess.Popen(cmd, cwd=BASE_DIR)
+            if not is_py and target in FULLSCREEN_EXTERNAL_APPS:
+                self._force_wmctrl_fullscreen(target)
+            proc.wait()
+        except Exception as e:
+            print(f"Failed to launch {cmd}: {e}", file=sys.stderr)
+        finally:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                lock_fd.close()
+                os.remove(LOCK_FILE)
+            except OSError:
+                pass
+
+            self.launching = False
+            self.root.deiconify()
+            self.root.attributes("-fullscreen", True)
+            self.root.lift()
+            self.root.focus_force()
+
+
+def main():
+    root = tk.Tk()
+    KidsLauncher(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
