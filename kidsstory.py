@@ -1,12 +1,7 @@
 #!/usr/bin/env python3
 """
 kidsstory.py
-Simplified Storybook Weaver-style application for 1024x600 32-bit antiX Linux.
-- 2/3 illustration stage + 1/3 narration pane (ALSA voice recording OR typed text).
-- Blank slate, Story Starters, or import from kidspaint.py's ./drawings/ folder.
-- Simple Mode (8 theme-matched props) + Parent-gated Advanced Mode (all props).
-- Full-bleed Play Mode: plays voice recording if present, else speaks text with
-  sentence- and word-level highlighting.
+Simplified Storybook Weaver-style application for low-spec systems.
 """
 # Copyright (C) 2026 Picosapiens
 #
