@@ -11,6 +11,10 @@ python build_story_assets.py
 
 Also download ```.zim``` files for Simple English Wikipedia (with photos) and Wiktionary into the project directory.
 
+# Usage #
+
+Note that you can exit the suite using Ctrl+Shift+Q from the launcher (main menu).
+
 # A note on setup in AntiX Linux #
 
 If using the icewm-minimal session type, it ignores most startup files. If you want the launcher to start automatically when the user logs in, you have to put it into the configuration for the session itself. The procedure is something like this:
