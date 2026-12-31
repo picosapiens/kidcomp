@@ -35,7 +35,7 @@ LOCK_FILE = "/tmp/kids-launcher.lock"
 APPS = [
     ("Paint",        "kidspaint",    "kidspaint.py",  True,  "#8E6C68"),  # Muted terracotta
     ("Mouse",        "kidsmouse",    "kidsmouse.py",  True,  "#9A7B5C"),  # Warm clay
-    ("BamBam",       "bambam",       "bambam",        False, "#8F8258"),  # Soft ochre
+    ("Robot Lab",    "kidsrobot",    "kidsrobot.py",  True,  "#8F8258"),  # Soft ochre
     ("Typewriter",   "kidstype",     "kidstype.py",   True,  "#5E8371"),  # Sage green
     ("Story Writer", "kidsstory",    "kidsstory.py",  True,  "#5A7D82"),  # Dusty teal
     ("Keyboard",     "kidskeyboard", "kidskeyboard.py", True,  "#5D738A"),  # Slate blue
