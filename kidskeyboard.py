@@ -355,10 +355,12 @@ rocket_launch_y = 0.0
 rocket_launching = False
 last_word_index = -1
 
-# Keyboard Hint Highlight
+# Keyboard Hint Highlight & Input Protection
 highlighted_key = None
 wrong_key_flash = None
 wrong_key_timer = 0
+held_keys = set()
+wrong_streak = 0
 
 # --- Vector Picture Helpers ---
 def draw_picture_badge(kind, cx, cy, r):
@@ -740,12 +742,15 @@ def draw_rocket(cx, cy, flame_on=False):
     canvas.create_oval(cx - 13, cy - 16, cx + 13, cy + 10, fill="#4fc3f7", outline=outline, width=3)
 
 # --- Stage Initializers ---
+# --- Stage Initializers ---
 def init_stage_1():
-    global highlighted_key
+    global highlighted_key, wrong_streak
+    wrong_streak = 0
     highlighted_key = explorer_card["char"]
 
 def init_stage_2():
-    global bridge_stones, bridge_index, bunny_pos, bridge_celebrating, highlighted_key
+    global bridge_stones, bridge_index, bunny_pos, bridge_celebrating, highlighted_key, wrong_streak
+    wrong_streak = 0
     bridge_celebrating = False
     bridge_index = 0
     w = max(800, canvas.winfo_width())
@@ -776,7 +781,8 @@ def init_stage_2():
     highlighted_key = bridge_stones[0]["char"]
 
 def init_stage_3():
-    global current_word_item, word_progress, rocket_launch_y, rocket_launching, last_word_index, highlighted_key
+    global current_word_item, word_progress, rocket_launch_y, rocket_launching, last_word_index, highlighted_key, wrong_streak
+    wrong_streak = 0
     word_progress = 0
     rocket_launch_y = 0.0
     rocket_launching = False
@@ -812,31 +818,38 @@ def draw_keyboard_hint(w, h):
             is_wrong = (ch == wrong_key_flash and wrong_key_timer > 0)
             is_home = (ch in HOME_ROW_KEYS)
 
+            pad = 0
             if is_target:
                 fill_c = "#fdd835"
                 text_c = "#212121"
-                border_w = 3
+                border_c = "#ef6c00" if wrong_streak >= 3 else "#2b2b2b"
+                border_w = 4 if wrong_streak >= 3 else 3
+                if wrong_streak >= 3:
+                    pad = int(3 + math.sin(anim_tick * 0.35) * 3)
             elif is_wrong:
                 fill_c = "#ffcdd2"
                 text_c = "#b71c1c"
+                border_c = "#2b2b2b"
                 border_w = 2
             elif is_home:
                 fill_c = "#e8f5e9"
                 text_c = "#2e7d32"
+                border_c = "#2b2b2b"
                 border_w = 1
             else:
                 fill_c = "#fffdf7"
                 text_c = "#4a4031"
+                border_c = "#2b2b2b"
                 border_w = 1
 
             canvas.create_rectangle(
-                kx, ky, kx + key_w, ky + key_h,
-                fill=fill_c, outline="#2b2b2b", width=border_w
+                kx - pad, ky - pad, kx + key_w + pad, ky + key_h + pad,
+                fill=fill_c, outline=border_c, width=border_w
             )
             canvas.create_text(
                 kx + key_w / 2.0, ky + key_h / 2.0,
                 text=ch,
-                font=(ui_font, 14, "bold"),
+                font=(ui_font, 15 if pad > 0 else 14, "bold"),
                 fill=text_c,
             )
 
@@ -1052,22 +1065,47 @@ def spawn_confetti(cx, cy, count=14):
         })
 
 # --- Key Press Handler ---
+def _extract_key_char(event):
+    ch = event.char.upper() if event.char else ""
+    if (not ch or not ch.isalnum()) and len(event.keysym) == 1 and event.keysym.isalnum():
+        ch = event.keysym.upper()
+    return ch if (ch and ch.isalnum()) else ""
+
+def on_key_release(event):
+    ch = _extract_key_char(event)
+    if ch:
+        held_keys.discard(ch)
+
+def _handle_wrong_key(ch, target_ch):
+    global wrong_key_flash, wrong_key_timer, wrong_streak
+    wrong_key_flash = ch
+    wrong_key_timer = 8
+    wrong_streak += 1
+    play_sound(GENTLE_NUDGE_SOUND)
+    if wrong_streak == 3 or (wrong_streak > 3 and wrong_streak % 3 == 0):
+        speak_text(f"Find the yellow {target_ch}!", speed="145")
+
 def on_key_press(event):
-    global bridge_index, bridge_celebrating, word_progress, rocket_launching, highlighted_key, wrong_key_flash, wrong_key_timer
+    global bridge_index, bridge_celebrating, word_progress, rocket_launching
+    global highlighted_key, wrong_streak
 
     if event.keysym == "Escape":
         return
 
-    ch = event.char.upper() if event.char else ""
-    if (not ch or not ch.isalnum()) and len(event.keysym) == 1 and event.keysym.isalnum():
-        ch = event.keysym.upper()
-    if not ch or not ch.isalnum():
+    ch = _extract_key_char(event)
+    if not ch:
         return
+
+    # Repeat protection: ignore held-down auto-repeat events until key is released
+    if ch in held_keys:
+        return
+    held_keys.add(ch)
 
     stage = state["stage"]
 
     # Stage 1: Explorer (any letter or digit)
     if stage == 1:
+        wrong_streak = 0
         highlighted_key = ch
         if ch in ALPHABET_WORDS:
             word, col = ALPHABET_WORDS[ch]
@@ -1097,6 +1135,7 @@ def on_key_press(event):
             return
         target = bridge_stones[bridge_index]["char"]
         if ch == target:
+            wrong_streak = 0
             st = bridge_stones[bridge_index]
             st["cleared"] = True
             bunny_pos["x"] = st["x"]
@@ -1118,9 +1157,7 @@ def on_key_press(event):
                 highlighted_key = bridge_stones[bridge_index]["char"]
                 speak_text(ch, speed="175")
         else:
-            wrong_key_flash = ch
-            wrong_key_timer = 8
-            play_sound(GENTLE_NUDGE_SOUND)
+            _handle_wrong_key(ch, target)
         return
 
     # Stage 3 & Stage 4: Rocket Words
@@ -1130,6 +1167,7 @@ def on_key_press(event):
         word = current_word_item["word"]
         target = word[word_progress]
         if ch == target:
+            wrong_streak = 0
             word_progress += 1
             play_sound(KEY_POP_SOUND)
             if word_progress >= len(word):
@@ -1145,9 +1183,7 @@ def on_key_press(event):
                 highlighted_key = word[word_progress]
                 speak_text(ch, speed="175")
         else:
-            wrong_key_flash = ch
-            wrong_key_timer = 8
-            play_sound(GENTLE_NUDGE_SOUND)
+            _handle_wrong_key(ch, target)
 
 # --- Top Bar Controls ---
 def select_stage(stage_num):
@@ -1252,6 +1288,9 @@ canvas = tk.Canvas(play_frame, bg="#fdf6e3", highlightthickness=0)
 canvas.pack(expand=True, fill=tk.BOTH)
 
 root.bind_all("<KeyPress>", on_key_press)
+root.bind_all("<KeyRelease>", on_key_release)
+root.bind("<FocusOut>", lambda _e: held_keys.clear())
+
 
 def on_startup():
     root.focus_force()

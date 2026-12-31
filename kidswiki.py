@@ -27,6 +27,8 @@ import urllib.error
 from html.parser import HTMLParser
 import json
 import subprocess
+import platform
+import shutil
 import atexit
 import time
 import glob
@@ -354,7 +356,8 @@ explore_overlay = None
 explore_photo_refs = []
 current_img_idx = 0
 active_photo_ref = None   # Keep single active ImageTk reference to save RAM
-thumb_photo_refs = []     # Small bounded list of thumbnail ImageTk references
+thumb_cache = {}          # Bounded LRU cache: (query_or_path, max_w, max_h) -> (PhotoImage, resolved_path)
+MAX_THUMB_CACHE = 72
 
 sentences_data = []       # List of {"idx": int, "para_idx": int, "text": str, "words": [...]}
 current_sent_idx = -1
@@ -375,10 +378,65 @@ def find_zim_file():
     return matches[0] if matches else None
 
 
+wav_end_time = 0.0
+
+def update_read_button_ui(is_reading):
+    if "read_again_btn" not in globals():
+        return
+    if is_reading:
+        read_again_btn.config(text="Stop", bg="#e53935")
+    else:
+        read_again_btn.config(text="Read", bg="#ff9800")
+
+def _spawn_tts(text, speed_wpm=140, amp=200):
+    system = platform.system()
+    if system == "Linux":
+        for cmd in ("espeak-ng", "espeak"):
+            if shutil.which(cmd):
+                return subprocess.Popen(
+                    [cmd, "-s", str(speed_wpm), "-p", "58", "-a", str(amp), text],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+    elif system == "Darwin":
+        return subprocess.Popen(
+            ["say", "-r", str(speed_wpm + 15), text],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    elif system == "Windows":
+        safe_text = text.replace("'", "''")
+        ps_rate = -3 if speed_wpm <= 110 else 0
+        ps_vol = max(10, min(100, int(round(amp / 2.0))))
+        ps_script = (
+            "Add-Type -AssemblyName System.Speech; "
+            "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+            f"$s.Rate = {ps_rate}; "
+            f"$s.Volume = {ps_vol}; "
+            f"$s.Speak('{safe_text}')"
+        )
+        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        return subprocess.Popen(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=creation_flags,
+        )
+    return None
+
+
+def _is_speech_playing():
+    if espeak_proc is not None:
+        return espeak_proc.poll() is None
+    return wav_end_time > time.monotonic()
+
+
 def stop_speech():
-    global espeak_proc, word_timer_id, poll_timer_id, current_sent_idx
+    global espeak_proc, word_timer_id, poll_timer_id, current_sent_idx, wav_end_time
     cancel_hover_speech()
+    cancel_word_timers()
     current_sent_idx = -1
+    update_read_button_ui(False)
     if word_timer_id is not None:
         try:
             root.after_cancel(word_timer_id)
@@ -402,6 +460,14 @@ def stop_speech():
             except Exception:
                 pass
         espeak_proc = None
+    if wav_end_time > 0:
+        wav_end_time = 0.0
+        if platform.system() == "Windows":
+            try:
+                import winsound
+                winsound.PlaySound(None, 0)
+            except Exception:
+                pass
 
 
 
@@ -922,6 +988,12 @@ def decode_image_bytes(raw_bytes, max_w, max_h, upscale=False):
 
 
 def fetch_article_lead_thumbnail(query_or_path, max_w=135, max_h=88):
+    cache_key = (query_or_path, max_w, max_h)
+    if cache_key in thumb_cache:
+        val = thumb_cache.pop(cache_key)
+        thumb_cache[cache_key] = val
+        return val
+
     path = resolve_article_path(query_or_path)
     if not path:
         return None, None
@@ -936,6 +1008,9 @@ def fetch_article_lead_thumbnail(query_or_path, max_w=135, max_h=88):
             img_bytes, _ = fetch_url_bytes(img_info["src"], timeout=2.0)
             tk_img = decode_image_bytes(img_bytes, max_w, max_h)
             if tk_img is not None:
+                if len(thumb_cache) >= MAX_THUMB_CACHE:
+                    thumb_cache.pop(next(iter(thumb_cache)))
+                thumb_cache[cache_key] = (tk_img, path)
                 return tk_img, path
         return None, path
     except Exception:
@@ -944,21 +1019,18 @@ def fetch_article_lead_thumbnail(query_or_path, max_w=135, max_h=88):
 
 
 # --- Speech Synthesis & Synchronized Sentence/Word Highlighting ---
-def speak_phrase(text):
-    """Speaks short UI prompts or topic names without modifying article highlights."""
+def speak_phrase(text, speed=140):
+    """Speaks short UI prompts, topic names, or single words without modifying article highlights."""
     global espeak_proc
     stop_speech()
     amp = VOLUME_LEVELS[volume_idx]["amp"]
     if amp <= 0 or not text.strip():
         return
     try:
-        espeak_proc = subprocess.Popen(
-            ["espeak-ng", "-s", "140", "-p", "58", "-a", str(amp), text],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        espeak_proc = _spawn_tts(text.strip(), speed_wpm=speed, amp=amp)
     except Exception:
         espeak_proc = None
+
 
 def schedule_hover_speech(label):
     global hover_timer_id
@@ -1012,20 +1084,22 @@ def highlight_word_at(sent_idx, w_start, w_end):
 
 
 def poll_sentence_completion(sent_idx):
-    global poll_timer_id, current_sent_idx
+    global poll_timer_id, current_sent_idx, wav_end_time
     if sent_idx != current_sent_idx:
         return
-    if espeak_proc is not None and espeak_proc.poll() is None:
+    if _is_speech_playing():
         poll_timer_id = root.after(120, lambda: poll_sentence_completion(sent_idx))
         return
 
-    # Sentence finished speaking
+    wav_end_time = 0.0
     article_text.tag_remove("active_word", "1.0", tk.END)
     next_idx = sent_idx + 1
     if next_idx <= auto_stop_after_idx and next_idx < len(sentences_data):
         read_sentence(next_idx, auto_stop_idx=auto_stop_after_idx)
     else:
         current_sent_idx = -1
+        update_read_button_ui(False)
+
 
 def prepare_speech_text(text):
     """Returns (spoken_text, kept_char_spans) with skipped parentheticals excluded."""
@@ -1155,6 +1229,7 @@ def read_sentence(sent_idx, auto_stop_idx=None):
     clear_read_highlights()
 
     current_sent_idx = sent_idx
+    update_read_button_ui(True)
     if auto_stop_idx is not None:
         auto_stop_after_idx = auto_stop_idx
 
@@ -1189,30 +1264,33 @@ def read_sentence(sent_idx, auto_stop_idx=None):
     amp = VOLUME_LEVELS[volume_idx]["amp"]
 
     if amp > 0:
-        wav_path, start_times_ms, total_ms = synthesize_timed_speech(
-            speech_text, amp, num_spoken
-        )
-        if wav_path and os.path.exists(wav_path):
-            try:
-                espeak_proc = subprocess.Popen(
-                    ["aplay", "-q", wav_path],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-            except Exception:
-                espeak_proc = None
+        if platform.system() == "Linux" and shutil.which("espeak-ng"):
+            wav_path, start_times_ms, total_ms = synthesize_timed_speech(
+                speech_text, amp, num_spoken
+            )
+            if wav_path and os.path.exists(wav_path):
+                try:
+                    espeak_proc = subprocess.Popen(
+                        ["aplay", "-q", wav_path],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                except Exception:
+                    espeak_proc = None
 
-            for (w_s, w_e), delay_ms in zip(spoken_word_spans, start_times_ms):
-                tid = root.after(
-                    delay_ms,
-                    lambda s=sent_idx, a=w_s, b=w_e: highlight_word_at(s, a, b),
-                )
-                word_timer_ids.append(tid)
+                for (w_s, w_e), delay_ms in zip(spoken_word_spans, start_times_ms):
+                    tid = root.after(
+                        delay_ms,
+                        lambda s=sent_idx, a=w_s, b=w_e: highlight_word_at(s, a, b),
+                    )
+                    word_timer_ids.append(tid)
 
-            poll_timer_id = root.after(120, lambda: poll_sentence_completion(sent_idx))
-            return
+                poll_timer_id = root.after(120, lambda: poll_sentence_completion(sent_idx))
+                return
+        else:
+            espeak_proc = _spawn_tts(speech_text, speed_wpm=140, amp=amp)
 
-    # Fallback / Muted visual karaoke pacing weighted by word length
+    # Cross-platform / Muted visual karaoke pacing weighted by word length
     weights = [max(2, len(re.sub(r"[^A-Za-z0-9]", "", w))) for w in speech_text.split()]
     if len(weights) != num_spoken:
         weights = [1] * num_spoken
@@ -1227,7 +1305,10 @@ def read_sentence(sent_idx, auto_stop_idx=None):
         word_timer_ids.append(tid)
         elapsed += max(80, int(round(w_len * scale)))
 
-    poll_timer_id = root.after(total_ms, lambda: poll_sentence_completion(sent_idx))
+    if espeak_proc is not None:
+        poll_timer_id = root.after(120, lambda: poll_sentence_completion(sent_idx))
+    else:
+        poll_timer_id = root.after(total_ms, lambda: poll_sentence_completion(sent_idx))
 
 
 
@@ -1463,11 +1544,7 @@ def open_image_zoom(event=None):
         amp = VOLUME_LEVELS[volume_idx]["amp"]
         if amp > 0:
             try:
-                zoom_proc = subprocess.Popen(
-                    ["espeak-ng", "-s", "140", "-p", "58", "-a", str(amp), cap_text],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
+                zoom_proc = _spawn_tts(cap_text, speed_wpm=140, amp=amp)
                 zoom_poll_timer = root.after(150, check_done)
             except Exception:
                 zoom_poll_timer = root.after(est_ms, check_done)
@@ -1495,7 +1572,6 @@ def render_related_cards(links):
         if thumb is None or not resolved_path:
             continue
 
-        thumb_photo_refs.append(thumb)
         col = shown % 2
         row = shown // 2
 
@@ -1700,10 +1776,9 @@ def split_into_sentences(paragraph_text):
 
 def populate_article_view(title, paragraphs, images, links):
     global article_paragraphs, article_images, article_related_links
-    global sentences_data, current_sent_idx, thumb_photo_refs
+    global sentences_data, current_sent_idx
 
     stop_speech()
-    thumb_photo_refs.clear()
     article_paragraphs = paragraphs
     article_images = images
     article_related_links = [
@@ -1808,10 +1883,9 @@ def switch_to_article_view():
 
 
 def render_topic_grid(category=None, page=0):
-    global current_category, category_page, thumb_photo_refs
+    global current_category, category_page
     stop_speech()
     current_category = category
-    thumb_photo_refs.clear()
 
     for child in topic_grid_container.winfo_children():
         child.destroy()
@@ -1842,8 +1916,6 @@ def render_topic_grid(category=None, page=0):
             r = idx // 3
             c = idx % 3
             thumb, _ = fetch_article_lead_thumbnail(cat["query"], max_w=150, max_h=95)
-            if thumb is not None:
-                thumb_photo_refs.append(thumb)
 
             btn = tk.Button(
                 topic_grid_container,
@@ -1891,8 +1963,6 @@ def render_topic_grid(category=None, page=0):
             r = idx // 3
             c = idx % 3
             thumb, resolved = fetch_article_lead_thumbnail(query, max_w=150, max_h=95)
-            if thumb is not None:
-                thumb_photo_refs.append(thumb)
 
             btn = tk.Button(
                 topic_grid_container,
@@ -2023,6 +2093,40 @@ def apply_volume_ui():
     lvl = VOLUME_LEVELS[volume_idx]
     vol_btn.config(text=lvl["label"], bg=lvl["bg"])
 
+def toggle_read_stop():
+    if current_sent_idx != -1:
+        stop_speech()
+        clear_read_highlights()
+    elif sentences_data:
+        stop_at = min(
+            2,
+            max((s["idx"] for s in sentences_data if s["para_idx"] == 0), default=0),
+        )
+        read_sentence(0, auto_stop_idx=stop_at)
+
+def on_article_right_click(event):
+    """Right-clicking any word inside an article speaks that word slowly to help decoding."""
+    try:
+        idx = article_text.index(f"@{event.x},{event.y}")
+        line_num, col = map(int, idx.split("."))
+        line_txt = article_text.get(f"{line_num}.0", f"{line_num}.end")
+        if not line_txt:
+            return
+        for m in re.finditer(r"[A-Za-z]+(?:'[A-Za-z]+)?", line_txt):
+            if m.start() <= col <= m.end():
+                clicked_word = m.group(0)
+                if len(clicked_word) >= 1:
+                    clear_read_highlights()
+                    article_text.tag_add(
+                        "active_word",
+                        f"{line_num}.{m.start()}",
+                        f"{line_num}.{m.end()}",
+                    )
+                    speak_phrase(clicked_word, speed=105)
+                return
+    except Exception:
+        pass
+
 
 def on_quit():
     save_settings()
@@ -2049,6 +2153,7 @@ btn_cfg = {
     "pady": 4,
     "bd": 0,
     "cursor": "hand2",
+    "takefocus": 0,
 }
 
 home_btn = tk.Button(
@@ -2064,6 +2169,7 @@ home_btn = tk.Button(
     pady=4,
     bd=0,
     cursor="hand2",
+    takefocus=0,
 )
 home_btn.pack(side=tk.LEFT, padx=(8, 8))
 home_btn.bind("<Enter>", lambda e: schedule_hover_speech("Home"))
@@ -2188,13 +2294,7 @@ article_title_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
 read_again_btn = tk.Button(
     title_bar,
     text="Read",
-    command=lambda: read_sentence(
-        0,
-        auto_stop_idx=min(
-            2,
-            max((s["idx"] for s in sentences_data if s["para_idx"] == 0), default=0),
-        ),
-    ),
+    command=toggle_read_stop,
     font=("DejaVu Sans", 11, "bold"),
     bg="#ff9800",
     fg="white",
@@ -2202,14 +2302,9 @@ read_again_btn = tk.Button(
     pady=4,
     bd=0,
     cursor="hand2",
+    takefocus=0,
 )
 read_again_btn.pack(side=tk.RIGHT)
-
-text_container = tk.Frame(left_pane, bg=BG_PAPER)
-text_container.pack(fill=tk.BOTH, expand=True)
-
-text_scroll = tk.Scrollbar(text_container, width=18)
-text_scroll.pack(side=tk.RIGHT, fill=tk.Y)
 
 explore_footer = tk.Frame(left_pane, bg=BG_SUBBAR, padx=10, pady=6)
 explore_footer.pack(side=tk.BOTTOM, fill=tk.X, pady=(6, 0))
@@ -2227,13 +2322,17 @@ explore_btn = tk.Button(
     pady=5,
     bd=0,
     cursor="hand2",
+    takefocus=0,
 )
 explore_btn.pack(fill=tk.X)
 explore_btn.bind("<Enter>", lambda e: schedule_hover_speech("Explore more topics"))
 explore_btn.bind("<Leave>", lambda e: cancel_hover_speech())
 
 text_container = tk.Frame(left_pane, bg=BG_PAPER)
-text_container.pack(fill=tk.BOTH, expand=True)
+text_container.pack(fill=tk.BOTH, expand=True, pady=(4, 0))
+
+text_scroll = tk.Scrollbar(text_container, width=18)
+text_scroll.pack(side=tk.RIGHT, fill=tk.Y)
 
 reader_font = tkfont.Font(family="DejaVu Sans", size=18)
 article_text = tk.Text(
@@ -2255,6 +2354,7 @@ article_text = tk.Text(
 )
 article_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 text_scroll.config(command=article_text.yview)
+article_text.bind("<Button-3>", on_article_right_click)
 
 # Highlighting Tags: Soft Yellow Sentence + Bright Gold Active Word
 article_text.tag_configure("active_sentence", background="#fff59d")

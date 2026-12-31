@@ -19,6 +19,7 @@ import tkinter.font as tkfont
 import os
 import re
 import subprocess
+import shutil
 import random
 import platform
 import wave
@@ -355,6 +356,98 @@ def play_key_for_char(ch):
     variation = random.randint(0, 2)
     play_sound(BASKET_SOUNDS[zone][variation])
 
+# --- Cross-Platform Offline Text-to-Speech & "Uh-oh" Cue ---
+tts_process = None
+speech_enabled = True
+
+def find_tts_engine():
+    for cmd in ("espeak-ng", "espeak", "spd-say"):
+        if shutil.which(cmd):
+            return cmd
+    return None
+
+TTS_CMD = find_tts_engine()
+
+def stop_speech():
+    global tts_process
+    if tts_process is not None and tts_process.poll() is None:
+        try:
+            tts_process.terminate()
+        except Exception:
+            pass
+    tts_process = None
+
+def speak_text(phrase, speed="150", pitch="60"):
+    global tts_process
+    if not speech_enabled or not phrase:
+        return
+    clean = " ".join(str(phrase).split()).strip()
+    if not clean:
+        return
+
+    stop_speech()
+    system = platform.system()
+    try:
+        if system == "Linux" and TTS_CMD:
+            if TTS_CMD in ("espeak-ng", "espeak"):
+                tts_process = subprocess.Popen(
+                    [TTS_CMD, "-s", str(speed), "-p", str(pitch), clean],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            else:
+                tts_process = subprocess.Popen(
+                    [TTS_CMD, clean],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+        elif system == "Darwin":
+            tts_process = subprocess.Popen(
+                ["say", "-r", "165", clean],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        elif system == "Windows":
+            safe_phrase = clean.replace("'", "''")
+            ps_script = (
+                "Add-Type -AssemblyName System.Speech; "
+                "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                "$s.Rate = 0; "
+                f"$s.Speak('{safe_phrase}')"
+            )
+            creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            tts_process = subprocess.Popen(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=creation_flags,
+            )
+    except Exception:
+        pass
+
+def play_uh_oh():
+    global tts_process
+    if not speech_enabled:
+        return
+    stop_speech()
+    if platform.system() == "Linux" and shutil.which("espeak-ng"):
+        try:
+            tts_process = subprocess.Popen(
+                ["espeak-ng", "-v", "en-us+f3", "-s", "195", "-p", "65", "[['?V:?oU]]"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return
+        except Exception:
+            pass
+    speak_text("Uh oh!", speed="175", pitch="65")
+
+def speak_word_before_cursor():
+    before = text_area.get("insert linestart", tk.INSERT)
+    m = re.search(r"([A-Za-z0-9']+)$", before)
+    if m:
+        speak_text(m.group(1), speed="155", pitch="62")
+
 # --- Combined Font Tag Helper (Pitch + Mutually Exclusive Bold / Italic / Underline) ---
 def make_style_tag(pitch, style):
     return f"style_{pitch}_{style}"
@@ -528,6 +621,7 @@ def load_story_file(filename):
         with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
             raw_rtf = f.read()
         load_rtf_to_widget(raw_rtf, text_area)
+        text_area.edit_reset()
         current_file = filename
         save_state_pointer(current_file)
         dirty = False
@@ -780,14 +874,46 @@ def toggle_type_pitch():
     global current_pitch
     if current_pitch == "pica":
         current_pitch = "elite"
-        pitch_btn.config(text="Type: ELITE", bg="#455a64")
+        pitch_btn.config(text="Aa small", bg="#455a64")
     else:
         current_pitch = "pica"
-        pitch_btn.config(text="Type: PICA", bg="#2b2b2b")
+        pitch_btn.config(text="Aa BIG", bg="#2b2b2b")
 
     apply_selection_transform(new_pitch=current_pitch)
     play_sound(SHIFT_SOUND)
     update_page_guides()
+    text_area.focus_set()
+
+def undo_action():
+    global dirty
+    try:
+        text_area.edit_undo()
+        dirty = True
+        check_platen_ratchet(play_click=False)
+        play_uh_oh()
+    except tk.TclError:
+        play_sound(ERASE_SOUND)
+    text_area.focus_set()
+
+def toggle_speech():
+    global speech_enabled
+    speech_enabled = not speech_enabled
+    if speech_enabled:
+        voice_btn.config(text="🔊 Voice", bg="#00897b")
+        speak_text("Voice on")
+    else:
+        voice_btn.config(text="🔇 Muted", bg="#8d826c")
+        stop_speech()
+    text_area.focus_set()
+
+def read_entire_page():
+    content = text_area.get("1.0", "end-1c").strip()
+    if content:
+        # Strip decorative symbol stamps before reading words aloud
+        spoken = re.sub(r"[★♥☺☀♫✿⚡✔]+", " ", content)
+        speak_text(spoken, speed="145", pitch="60")
+    else:
+        speak_text("The page is blank. Type some words first!")
     text_area.focus_set()
 
 def select_style(target_style):
@@ -816,13 +942,18 @@ def on_key_press(event):
         root.after_idle(lambda: check_platen_ratchet(play_click=True))
         return
     if event.keysym == "Return":
+        speak_word_before_cursor()
+        text_area.edit_separator()
         play_sound(RETURN_SOUND)
         return
     if event.keysym == "space":
+        speak_word_before_cursor()
+        text_area.edit_separator()
         play_sound(SPACE_SOUND)
         insert_tagged_text(" ")
         return "break"
     if event.keysym in ("BackSpace", "Delete"):
+        text_area.edit_separator()
         play_sound(ERASE_SOUND)
         return
     if len(event.char) == 1 and event.char.isprintable() and not (event.state & 0x4):
@@ -843,6 +974,7 @@ def insert_symbol(symbol):
 
 def reset_to_blank_sheet(play_return=True):
     global current_file, dirty
+    text_area.edit_reset()
     text_area.delete("1.0", tk.END)
     current_file = make_new_filename()
     save_state_pointer(current_file)
@@ -859,6 +991,7 @@ def new_story():
 
 def quit_app():
     auto_save(force=True)
+    stop_speech()
     root.destroy()
 
 def open_story_stack():
@@ -1054,10 +1187,11 @@ mono_family = pick_scalable_mono_font()
 top_bar = tk.Frame(root, bg="#dfd3b8", pady=6)
 top_bar.pack(fill=tk.X)
 
-btn_style = {"font": ("Courier", 12, "bold"), "fg": "white", "padx": 11, "pady": 3, "bd": 0}
+btn_style = {"font": ("Courier", 11, "bold"), "fg": "white", "padx": 9, "pady": 3, "bd": 0, "takefocus": 0}
 
-tk.Button(top_bar, text="New Page", command=new_story, bg="#ff9800", **btn_style).pack(side=tk.LEFT, padx=6)
-tk.Button(top_bar, text="Open Stack", command=open_story_stack, bg="#2196f3", **btn_style).pack(side=tk.LEFT, padx=6)
+tk.Button(top_bar, text="New Page", command=new_story, bg="#ff9800", **btn_style).pack(side=tk.LEFT, padx=(6, 4))
+tk.Button(top_bar, text="Open Stack", command=open_story_stack, bg="#2196f3", **btn_style).pack(side=tk.LEFT, padx=4)
+tk.Button(top_bar, text="↶ Undo", command=undo_action, bg="#e67e22", **btn_style).pack(side=tk.LEFT, padx=4)
 
 status_frame = tk.Frame(top_bar, bg="#dfd3b8")
 status_frame.pack(side=tk.LEFT, expand=True)
@@ -1072,8 +1206,11 @@ file_badge = tk.Label(
 )
 file_badge.pack()
 
-tk.Button(top_bar, text="Quit", command=quit_app, bg="#e53935", **btn_style).pack(side=tk.RIGHT, padx=8)
-tk.Button(top_bar, text="Print", command=toddler_safe_print, bg="#607d8b", **btn_style).pack(side=tk.RIGHT, padx=6)
+tk.Button(top_bar, text="Quit", command=quit_app, bg="#e53935", **btn_style).pack(side=tk.RIGHT, padx=(4, 6))
+tk.Button(top_bar, text="Print", command=toddler_safe_print, bg="#607d8b", **btn_style).pack(side=tk.RIGHT, padx=4)
+voice_btn = tk.Button(top_bar, text="🔊 Voice", command=toggle_speech, bg="#00897b", **btn_style)
+voice_btn.pack(side=tk.RIGHT, padx=4)
+tk.Button(top_bar, text="Read Page", command=read_entire_page, bg="#16a085", **btn_style).pack(side=tk.RIGHT, padx=4)
 
 # Fun Symbol Stamp Bar + Typeface Pitch & Mutually Exclusive Style Toggles
 symbol_bar = tk.Frame(root, bg="#ede4ce", pady=5)
@@ -1091,12 +1228,13 @@ for sym, color in FUN_SYMBOLS:
         fg="white",
         width=2,
         bd=0,
+        takefocus=0,
     ).pack(side=tk.LEFT, padx=2)
 
 # Right-side Style & Pitch Controls
 pitch_btn = tk.Button(
     symbol_bar,
-    text="Type: PICA",
+    text="Aa BIG",
     command=toggle_type_pitch,
     font=("Courier", 10, "bold"),
     bg="#2b2b2b",
@@ -1104,6 +1242,7 @@ pitch_btn = tk.Button(
     padx=8,
     pady=3,
     bd=0,
+    takefocus=0,
 )
 pitch_btn.pack(side=tk.RIGHT, padx=(4, 8))
 
@@ -1117,6 +1256,7 @@ underline_btn = tk.Button(
     width=2,
     pady=2,
     bd=0,
+    takefocus=0,
 )
 underline_btn.pack(side=tk.RIGHT, padx=2)
 
@@ -1130,6 +1270,7 @@ italic_btn = tk.Button(
     width=2,
     pady=2,
     bd=0,
+    takefocus=0,
 )
 italic_btn.pack(side=tk.RIGHT, padx=2)
 
@@ -1143,6 +1284,7 @@ bold_btn = tk.Button(
     width=2,
     pady=2,
     bd=0,
+    takefocus=0,
 )
 bold_btn.pack(side=tk.RIGHT, padx=2)
 
@@ -1163,6 +1305,8 @@ text_area = tk.Text(
     borderwidth=2,
     relief=tk.FLAT,
     insertwidth=4,
+    undo=True,
+    autoseparators=False,
 )
 register_all_style_tags(text_area, mono_family, pica_size=20, elite_size=15)
 

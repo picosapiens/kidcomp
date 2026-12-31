@@ -210,6 +210,21 @@ def speak_text(phrase):
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
+        elif system == "Windows":
+            safe_phrase = phrase.replace("'", "''")
+            ps_script = (
+                "Add-Type -AssemblyName System.Speech; "
+                "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                "$s.Rate = 0; "
+                f"$s.Speak('{safe_phrase}')"
+            )
+            creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            tts_process = subprocess.Popen(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=creation_flags,
+            )
     except Exception:
         pass
 
@@ -287,6 +302,7 @@ rainbow_step = 0
 last_sound_time = 0.0
 current_file = None
 gallery_window = None
+cleared_backup = None
 
 # --- Advanced Modifiers & Color Resolution ---
 def get_active_stamp_size():
@@ -518,13 +534,14 @@ def auto_save_current(force=False):
         pass
 
 def load_drawing_file(filename):
-    global current_file
+    global current_file, cleared_backup
     fpath = os.path.join(DRAWINGS_DIR, filename)
     if not os.path.exists(fpath):
         return False
     try:
         with open(fpath, "r", encoding="utf-8") as f:
             data = json.load(f)
+        cleared_backup = None
         strokes.clear()
         strokes.extend(data.get("strokes", []))
         settings["paper_idx"] = data.get("paper_idx", 0) % len(PAPERS)
@@ -765,18 +782,38 @@ def prompt_canvas_text(x, y, width, edit_idx=None):
 
 
 def new_paper():
-    global current_file
+    global current_file, cleared_backup
     finish_active_stroke()
     if strokes:
         auto_save_current(force=True)
     strokes.clear()
+    cleared_backup = None
     current_file = make_new_filename()
     save_state_pointer(current_file)
-    settings["paper_idx"] = (settings["paper_idx"] + 1) % len(PAPERS)
-    save_settings()
     play_sound(NEW_SOUND)
     redraw_canvas()
     refresh_tool_highlights()
+
+def cycle_paper_color():
+    finish_active_stroke()
+    settings["paper_idx"] = (settings["paper_idx"] + 1) % len(PAPERS)
+    save_settings()
+    play_sound(CLICK_SOUND)
+    auto_save_current(force=True)
+    redraw_canvas()
+    refresh_tool_highlights()
+    speak_text(f"{PAPERS[settings['paper_idx']][0]} paper")
+
+def clear_canvas_undoable():
+    global cleared_backup
+    finish_active_stroke()
+    if not strokes:
+        return
+    cleared_backup = list(strokes)
+    strokes.clear()
+    play_sound(NEW_SOUND)
+    auto_save_current(force=True)
+    redraw_canvas()
 
 def flash_undo_button():
     if not undo_btn.winfo_exists():
@@ -831,7 +868,6 @@ def speak_uh_oh():
     try:
         if system == "Linux" and TTS_CMD:
             if TTS_CMD in ("espeak-ng", "espeak"):
-                # '?V: = sharp glottal attack + stressed "uh", ? = mid glottal stop, oU = soft "oh"
                 tts_process = subprocess.Popen(
                     [TTS_CMD, "-v", "en-us+f3", "-s", "195", "-p", "65", "[['?V:?oU]]"],
                     stdout=subprocess.DEVNULL,
@@ -849,12 +885,16 @@ def speak_uh_oh():
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
+        elif system == "Windows":
+            speak_text("Uh oh!")
     except Exception:
         pass
 
 def undo_stroke():
+    global cleared_backup
     finish_active_stroke()
     if strokes:
+        cleared_backup = None
         removed = strokes.pop()
         flash_undo_button()
         play_sound(UNDO_SOUND)
@@ -862,6 +902,13 @@ def undo_stroke():
         auto_save_current(force=True)
         redraw_canvas()
         show_undo_whoosh(removed)
+    elif cleared_backup:
+        strokes.extend(cleared_backup)
+        cleared_backup = None
+        flash_undo_button()
+        play_sound(NEW_SOUND)
+        auto_save_current(force=True)
+        redraw_canvas()
 
 def toggle_advanced_mode():
     finish_active_stroke()
@@ -922,13 +969,23 @@ def print_drawing():
     finish_active_stroke()
     auto_save_current()
     def do_print():
+        system = platform.system()
         ps_path = os.path.join(BASE_DIR, "_print_temp.ps")
         try:
             canvas.postscript(file=ps_path, colormode="color")
-            if platform.system() == "Linux" and shutil.which("lp"):
+            if system == "Linux" and shutil.which("lp"):
                 subprocess.Popen(["lp", ps_path], stderr=subprocess.DEVNULL)
-            elif platform.system() == "Darwin":
+            elif system == "Darwin":
                 subprocess.Popen(["lp", ps_path], stderr=subprocess.DEVNULL)
+            elif system == "Windows":
+                # Render clean raster copy for Windows default print handler
+                png_path = os.path.join(BASE_DIR, "_print_temp.png")
+                try:
+                    from PIL import Image
+                    Image.open(ps_path).save(png_path, "PNG")
+                    os.startfile(png_path, "print")
+                except Exception:
+                    os.startfile(ps_path, "print")
         except Exception:
             pass
     ask_parent_math("Parent Print Check", do_print)
@@ -1016,8 +1073,11 @@ def open_gallery():
     gallery_window.bind("<Button-4>", _on_mousewheel)
     gallery_window.bind("<Button-5>", _on_mousewheel)
 
-    sx = 205.0 / max(1, canvas.winfo_width())
-    sy = 135.0 / max(1, canvas.winfo_height())
+    cw = max(1, canvas.winfo_width())
+    ch = max(1, canvas.winfo_height())
+    scale = min(205.0 / cw, 135.0 / ch)
+    thumb_w = max(120, int(cw * scale))
+    thumb_h = max(80, int(ch * scale))
 
     for idx, fname in enumerate(files):
         fpath = os.path.join(DRAWINGS_DIR, fname)
@@ -1042,8 +1102,8 @@ def open_gallery():
 
         mini = tk.Canvas(
             card,
-            width=205,
-            height=135,
+            width=thumb_w,
+            height=thumb_h,
             bg=PAPERS[p_idx][1],
             highlightthickness=0,
             cursor="hand2",
@@ -1052,13 +1112,13 @@ def open_gallery():
 
         for st in data.get("strokes", []):
             if st.get("type") == "brush":
-                draw_brush_stroke_on_canvas(mini, st, sx, sy, paper_idx=p_idx)
+                draw_brush_stroke_on_canvas(mini, st, scale, scale, paper_idx=p_idx)
             elif st.get("type") == "stamp":
                 col = resolve_paint_color(st["color"], p_idx)
-                draw_stamp_on_canvas(mini, st["kind"], st["x"] * sx, st["y"] * sy, max(8, st["width"] * sx), col)
+                draw_stamp_on_canvas(mini, st["kind"], st["x"] * scale, st["y"] * scale, max(8, st["width"] * scale), col)
             elif st.get("type") == "text":
                 col = resolve_paint_color(st["color"], p_idx)
-                draw_text_on_canvas(mini, st["text"], st["x"] * sx, st["y"] * sy, st["width"], col, scale=sx)
+                draw_text_on_canvas(mini, st["text"], st["x"] * scale, st["y"] * scale, st["width"], col, scale=scale)
 
         def load_this(_event=None, fn=fname):
             load_drawing_file(fn)
@@ -1105,7 +1165,7 @@ def open_gallery():
 
 # --- Canvas Mouse Handlers ---
 def on_press(event):
-    global active_stroke, active_line, last_sound_time, shift_held
+    global active_stroke, active_line, last_sound_time, shift_held, cleared_backup
     x, y = event.x, event.y
     shift_held = bool(event.state & 0x0001)
 
@@ -1136,6 +1196,7 @@ def on_press(event):
             }
             strokes.append(st)
             finish_active_stroke()
+            cleared_backup = None
             redraw_canvas()
             play_sound(CLICK_SOUND)
             update_cursor_preview(x, y)
@@ -1164,6 +1225,7 @@ def on_press(event):
         }
         strokes.append(st)
         draw_stamp_on_canvas(canvas, active_tool, x, y, stamp_w, live_col)
+        cleared_backup = None
         play_sound(STAMP_SOUND)
         auto_save_current()
         update_cursor_preview(x, y)
@@ -1172,6 +1234,7 @@ def on_press(event):
     # 3. Freehand Sticky Brush (second click lifts brush)
     if active_stroke is not None:
         finish_active_stroke()
+        cleared_backup = None
         play_sound(CLICK_SOUND)
         update_cursor_preview(x, y)
         return
@@ -1192,6 +1255,7 @@ def on_press(event):
         "segments": [{"x1": x, "y1": y, "x2": x, "y2": y, "color": stored_col}],
     }
     strokes.append(active_stroke)
+    cleared_backup = None
     update_brush_indicator(True)
 
     now = time.time()
@@ -1330,6 +1394,9 @@ def apply_mode_ui():
             line_cv.pack_forget()
 
 def refresh_tool_highlights():
+    if "paper_btn" in globals():
+        p_name, p_bg, p_fg = PAPERS[settings["paper_idx"] % len(PAPERS)]
+        paper_btn.config(text=f"Paper: {p_name}", bg=p_bg, fg=p_fg)
     for lbl, widget in color_widgets.items():
         if lbl == "RAINBOW":
             is_active = settings["rainbow"]
@@ -1385,31 +1452,48 @@ ui_font = "DejaVu Sans" if "DejaVu Sans" in tkfont.families() else "Helvetica"
 top_bar = tk.Frame(root, bg="#dfd3b8", pady=6)
 top_bar.pack(fill=tk.X)
 
-top_btn = {"font": (ui_font, 11, "bold"), "fg": "white", "bd": 0, "padx": 11, "pady": 5}
+top_btn = {"font": (ui_font, 11, "bold"), "fg": "white", "bd": 0, "padx": 10, "pady": 5}
 tk.Button(top_bar, text="New Paper", command=new_paper, bg="#2e7d32", **top_btn).pack(side=tk.LEFT, padx=(10, 4))
+
+paper_btn = tk.Button(
+    top_bar,
+    text=f"Paper: {PAPERS[settings['paper_idx'] % len(PAPERS)][0]}",
+    command=cycle_paper_color,
+    font=(ui_font, 10, "bold"),
+    bg=PAPERS[settings["paper_idx"] % len(PAPERS)][1],
+    fg=PAPERS[settings["paper_idx"] % len(PAPERS)][2],
+    relief=tk.RAISED,
+    bd=2,
+    padx=9,
+    pady=4,
+    cursor="hand2",
+)
+paper_btn.pack(side=tk.LEFT, padx=4)
+
 tk.Button(top_bar, text="Gallery", command=open_gallery, bg="#1e88e5", **top_btn).pack(side=tk.LEFT, padx=4)
 
 undo_btn = tk.Button(
     top_bar,
     text="↩ Undo",
     command=undo_stroke,
-    font=(ui_font, 14, "bold"),
+    font=(ui_font, 13, "bold"),
     bg="#ef6c00",
     activebackground="#e65100",
     fg="white",
     activeforeground="white",
     relief=tk.RAISED,
     bd=2,
-    padx=18,
+    padx=14,
     pady=4,
     cursor="hand2",
 )
-undo_btn.pack(side=tk.LEFT, padx=10)
+undo_btn.pack(side=tk.LEFT, padx=(8, 4))
 
+tk.Button(top_bar, text="Clear", command=clear_canvas_undoable, bg="#8d6e63", **top_btn).pack(side=tk.LEFT, padx=4)
 tk.Button(top_bar, text="Print", command=print_drawing, bg="#6d4c41", **top_btn).pack(side=tk.LEFT, padx=4)
 
 mode_btn = tk.Button(top_bar, text="Mode: Simple", command=toggle_advanced_mode, bg="#546e7a", **top_btn)
-mode_btn.pack(side=tk.LEFT, padx=12)
+mode_btn.pack(side=tk.LEFT, padx=8)
 
 tk.Button(top_bar, text="Quit", command=quit_app, bg="#e53935", **top_btn).pack(side=tk.RIGHT, padx=10)
 

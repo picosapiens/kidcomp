@@ -22,6 +22,9 @@ import urllib.error
 from html.parser import HTMLParser
 import difflib
 import subprocess
+import platform
+import random
+import shutil
 import atexit
 import time
 import glob
@@ -234,11 +237,21 @@ def cancel_hover_speech():
         hover_timer_id = None
 
 
+def update_read_button_ui(is_reading):
+    if "read_def_btn" not in globals():
+        return
+    if is_reading:
+        read_def_btn.config(text="Stop", bg="#e53935")
+    else:
+        read_def_btn.config(text="Read", bg="#ff9800")
+
+
 def stop_speech():
     global espeak_proc, poll_timer_id, current_sent_idx
     cancel_hover_speech()
     cancel_word_timers()
     current_sent_idx = -1
+    update_read_button_ui(False)
     if poll_timer_id is not None:
         try:
             root.after_cancel(poll_timer_id)
@@ -441,9 +454,10 @@ def get_hybrid_candidates(typed_text, max_candidates=8):
     """Combines Kiwix prefix matches with local phonetic (Soundex) & fuzzy spelling guesses."""
     q = typed_text.strip()
     if not q:
+        sample = random.sample(STARTER_WORDS, min(max_candidates, len(STARTER_WORDS)))
         return [
             {"word": w, "path": f"{zim_prefix}/{w}", "source": "starter"}
-            for w in STARTER_WORDS[:max_candidates]
+            for w in sample
         ]
 
     candidates = query_kiwix_suggestions(q, limit=max_candidates)
@@ -865,19 +879,52 @@ def clean_dict_text(text):
 
 
 # --- In-Memory Timed Speech Synthesis & Karaoke Highlighting (Zero Disk Writes) ---
-def speak_phrase(text):
-    """Speaks candidate words on hover or selection without touching definition highlights."""
+def _spawn_tts(text, speed_wpm=135, amp=200):
+    system = platform.system()
+    if system == "Linux":
+        for cmd in ("espeak-ng", "espeak"):
+            if shutil.which(cmd):
+                return subprocess.Popen(
+                    [cmd, "-s", str(speed_wpm), "-p", "58", "-a", str(amp), text],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+    elif system == "Darwin":
+        return subprocess.Popen(
+            ["say", "-r", str(speed_wpm + 15), text],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    elif system == "Windows":
+        safe_text = text.replace("'", "''")
+        ps_rate = -3 if speed_wpm <= 105 else 0
+        ps_vol = max(10, min(100, int(round(amp / 2.0))))
+        ps_script = (
+            "Add-Type -AssemblyName System.Speech; "
+            "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+            f"$s.Rate = {ps_rate}; "
+            f"$s.Volume = {ps_vol}; "
+            f"$s.Speak('{safe_text}')"
+        )
+        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        return subprocess.Popen(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=creation_flags,
+        )
+    return None
+
+
+def speak_phrase(text, speed=135):
+    """Speaks candidate words or headwords without touching definition highlights."""
     global espeak_proc
     stop_speech()
     amp = VOLUME_LEVELS[volume_idx]["amp"]
     if amp <= 0 or not text.strip():
         return
     try:
-        espeak_proc = subprocess.Popen(
-            ["espeak-ng", "-s", "135", "-p", "58", "-a", str(amp), text],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        espeak_proc = _spawn_tts(text.strip(), speed_wpm=speed, amp=amp)
     except Exception:
         espeak_proc = None
 
@@ -958,6 +1005,7 @@ def poll_sentence_completion(sent_idx):
         read_sentence(next_idx, auto_stop_idx=auto_stop_after_idx)
     else:
         current_sent_idx = -1
+        update_read_button_ui(False)
 
 
 def read_sentence(sent_idx, auto_stop_idx=None):
@@ -969,6 +1017,7 @@ def read_sentence(sent_idx, auto_stop_idx=None):
     clear_read_highlights()
 
     current_sent_idx = sent_idx
+    update_read_button_ui(True)
     if auto_stop_idx is not None:
         auto_stop_after_idx = auto_stop_idx
 
@@ -1018,12 +1067,11 @@ def read_sentence(sent_idx, auto_stop_idx=None):
 
     if amp > 0:
         try:
-            espeak_proc = subprocess.Popen(
-                ["espeak-ng", "-s", "140", "-p", "58", "-a", str(amp), speech_text],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            poll_timer_id = root.after(120, lambda: poll_sentence_completion(sent_idx))
+            espeak_proc = _spawn_tts(speech_text, speed_wpm=140, amp=amp)
+            if espeak_proc is not None:
+                poll_timer_id = root.after(120, lambda: poll_sentence_completion(sent_idx))
+            else:
+                poll_timer_id = root.after(est_total_ms, lambda: poll_sentence_completion(sent_idx))
         except Exception:
             espeak_proc = None
             poll_timer_id = root.after(est_total_ms, lambda: poll_sentence_completion(sent_idx))
@@ -1069,6 +1117,7 @@ def refresh_candidate_buttons(typed_text=""):
             pady=6,
             wraplength=175,
             cursor="hand2",
+            takefocus=0,
             command=lambda p=item["path"], w=word_lbl: select_candidate_word(p, w),
         )
         btn.grid(row=r, column=c, sticky="nsew", padx=5, pady=5)
@@ -1112,6 +1161,7 @@ def render_related_word_pills(related_list):
             padx=10,
             pady=4,
             cursor="hand2",
+            takefocus=0,
             command=lambda p=item["href"], lbl=w: select_candidate_word(p, lbl),
         )
         btn.pack(side=tk.LEFT, padx=4)
@@ -1296,6 +1346,50 @@ def clear_typing_box():
     type_entry.focus_set()
     refresh_candidate_buttons("")
 
+def toggle_read_stop():
+    if current_sent_idx != -1:
+        stop_speech()
+        clear_read_highlights()
+    elif sentences_data:
+        stop_at = min(
+            1,
+            max((s["idx"] for s in sentences_data if s.get("entry_idx") == 0), default=0),
+        )
+        read_sentence(0, auto_stop_idx=stop_at)
+
+
+def surprise_random_word():
+    cancel_hover_speech()
+    cur_word = headword_lbl.cget("text").strip().lower()
+    pool = [w for w in STARTER_WORDS if w.lower() != cur_word] or STARTER_WORDS
+    chosen = random.choice(pool)
+    type_entry.delete(0, tk.END)
+    type_entry.insert(0, chosen)
+    refresh_candidate_buttons(chosen)
+    open_word_definition(chosen, chosen, push_history=True, speak_headword=True)
+    type_entry.focus_set()
+
+
+def on_definition_right_click(event):
+    """Right-clicking any word inside a definition looks up that word."""
+    try:
+        idx = def_text.index(f"@{event.x},{event.y}")
+        line_num, col = map(int, idx.split("."))
+        line_txt = def_text.get(f"{line_num}.0", f"{line_num}.end")
+        if not line_txt:
+            return
+        for m in re.finditer(r"[A-Za-z]+(?:'[A-Za-z]+)?", line_txt):
+            if m.start() <= col <= m.end():
+                clicked_word = m.group(0)
+                if len(clicked_word) >= 2 and not is_word_blocked(clicked_word):
+                    type_entry.delete(0, tk.END)
+                    type_entry.insert(0, clicked_word)
+                    refresh_candidate_buttons(clicked_word)
+                    open_word_definition(clicked_word, clicked_word, push_history=True, speak_headword=True)
+                return
+    except Exception:
+        pass
+
 
 def backspace_typing_box():
     cancel_hover_speech()
@@ -1374,6 +1468,7 @@ btn_cfg = {
     "pady": 4,
     "bd": 0,
     "cursor": "hand2",
+    "takefocus": 0,
 }
 
 back_btn = tk.Button(top_bar, text="< Back", command=go_back, bg="#2196f3", state=tk.DISABLED, **btn_cfg)
@@ -1381,6 +1476,9 @@ back_btn.pack(side=tk.LEFT, padx=(10, 4))
 
 fwd_btn = tk.Button(top_bar, text="Next >", command=go_forward, bg="#2196f3", state=tk.DISABLED, **btn_cfg)
 fwd_btn.pack(side=tk.LEFT, padx=4)
+
+surprise_btn = tk.Button(top_bar, text="★ Surprise", command=surprise_random_word, bg="#8e24aa", **btn_cfg)
+surprise_btn.pack(side=tk.LEFT, padx=6)
 
 tk.Label(
     top_bar,
@@ -1431,6 +1529,7 @@ clear_btn = tk.Button(
     pady=8,
     bd=0,
     cursor="hand2",
+    takefocus=0,
 )
 clear_btn.pack(side=tk.RIGHT, padx=(4, 0))
 clear_btn.bind("<Enter>", lambda e: schedule_hover_speech("Clear"))
@@ -1447,6 +1546,7 @@ bksp_btn = tk.Button(
     pady=6,
     bd=0,
     cursor="hand2",
+    takefocus=0,
 )
 bksp_btn.pack(side=tk.RIGHT, padx=(6, 0))
 bksp_btn.bind("<Enter>", lambda e: schedule_hover_speech("Backspace"))
@@ -1500,7 +1600,7 @@ headword_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
 say_word_btn = tk.Button(
     word_header,
     text="Say Word",
-    command=lambda: speak_phrase(headword_lbl.cget("text")),
+    command=lambda: speak_phrase(headword_lbl.cget("text"), speed=135),
     font=("DejaVu Sans", 11, "bold"),
     bg="#2196f3",
     fg="white",
@@ -1508,19 +1608,29 @@ say_word_btn = tk.Button(
     pady=5,
     bd=0,
     cursor="hand2",
+    takefocus=0,
 )
 say_word_btn.pack(side=tk.RIGHT, padx=(6, 0))
+
+slow_word_btn = tk.Button(
+    word_header,
+    text="\u25d4 Slow",
+    command=lambda: speak_phrase(headword_lbl.cget("text"), speed=95),
+    font=("DejaVu Sans", 11, "bold"),
+    bg="#00897b",
+    fg="white",
+    padx=10,
+    pady=5,
+    bd=0,
+    cursor="hand2",
+    takefocus=0,
+)
+slow_word_btn.pack(side=tk.RIGHT, padx=(6, 0))
 
 read_def_btn = tk.Button(
     word_header,
     text="Read",
-    command=lambda: read_sentence(
-        0,
-        auto_stop_idx=min(
-            1,
-            max((s["idx"] for s in sentences_data if s.get("entry_idx") == 0), default=0),
-        ),
-    ),
+    command=toggle_read_stop,
     font=("DejaVu Sans", 11, "bold"),
     bg="#ff9800",
     fg="white",
@@ -1528,6 +1638,7 @@ read_def_btn = tk.Button(
     pady=5,
     bd=0,
     cursor="hand2",
+    takefocus=0,
 )
 read_def_btn.pack(side=tk.RIGHT)
 
@@ -1572,6 +1683,7 @@ def_text = tk.Text(
 )
 def_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 def_scroll.config(command=def_text.yview)
+def_text.bind("<Button-3>", on_definition_right_click)
 
 # Formatting & Karaoke Highlight Tags
 def_text.tag_configure("pos_header", font=("DejaVu Sans", 13, "bold"), foreground="#e65100")

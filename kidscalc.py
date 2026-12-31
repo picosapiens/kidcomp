@@ -16,6 +16,7 @@
 
 import tkinter as tk
 import tkinter.font as tkfont
+from tkinter import simpledialog
 import os
 import json
 import subprocess
@@ -150,19 +151,17 @@ def speak_text(phrase):
     global tts_process
     if not state.get("voice_on", True) or not phrase:
         return
-
     if tts_process is not None and tts_process.poll() is None:
         try:
             tts_process.terminate()
         except Exception:
             pass
-
     system = platform.system()
     try:
         if system == "Linux" and TTS_CMD:
             if TTS_CMD in ("espeak-ng", "espeak"):
                 tts_process = subprocess.Popen(
-                    [TTS_CMD, "-s", "145", "-p", "55", phrase],
+                    [TTS_CMD, "-s", "145", "-p", "65", phrase],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
@@ -177,6 +176,21 @@ def speak_text(phrase):
                 ["say", "-r", "165", phrase],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+            )
+        elif system == "Windows":
+            safe_phrase = phrase.replace("'", "''")
+            ps_script = (
+                "Add-Type -AssemblyName System.Speech; "
+                "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                "$s.Rate = 0; "
+                f"$s.Speak('{safe_phrase}')"
+            )
+            creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            tts_process = subprocess.Popen(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=creation_flags,
             )
     except Exception:
         pass
@@ -362,18 +376,8 @@ def draw_visual_board(event=None):
             draw_division_trays(w, h, dividend, divisor, shape_kind)
             return
 
-    # 4. ADDITION & SINGLE-NUMBER TEN-FRAME GRID
+    # 4. ADDITION & SINGLE-NUMBER TEN-FRAME GRID (with Tens-Rods for > 60)
     total_abs = abs(cur_val)
-    if total_abs > MAX_VISUAL_ITEMS:
-        board.create_text(
-            w // 2, h // 2,
-            text=f"{format_number(cur_val)}\n(Too many {shape_name.lower()} to draw!)",
-            font=(ui_font_family, 20, "bold"),
-            fill="#6d5d46",
-            justify=tk.CENTER,
-        )
-        return
-
     count = int(round(total_abs))
     split_at = count
     if active_op_info and active_op_info[0] == "+":
@@ -381,9 +385,8 @@ def draw_visual_board(event=None):
         if a_val >= 0 and b_val >= 0:
             a_int = int(round(a_val))
             b_int = int(round(b_val))
-            if a_int + b_int <= MAX_VISUAL_ITEMS:
-                count = a_int + b_int
-                split_at = a_int
+            count = a_int + b_int
+            split_at = a_int
 
     if count == 0:
         board.create_text(
@@ -396,6 +399,54 @@ def draw_visual_board(event=None):
         return
 
     is_negative = cur_val < 0
+
+    # Place-value Tens-Rods + Ones when count exceeds 60
+    if count > MAX_VISUAL_ITEMS:
+        tens = count // 10
+        ones = count % 10
+        if tens > 40:
+            board.create_text(
+                w // 2, h // 2,
+                text=format_number(cur_val),
+                font=(ui_font_family, 34, "bold"),
+                fill="#6d5d46",
+            )
+            return
+
+        board.create_text(
+            w // 2, 46,
+            text=f"{tens} tens + {ones} ones",
+            font=(ui_font_family, 12, "bold"),
+            fill="#6d5d46",
+        )
+        rod_cols = min(10, max(1, tens))
+        rod_rows = (tens - 1) // 10 + 1
+        left_w = w * 0.64 if ones > 0 else w - 48
+        rod_w = min(22, max(10, (left_w - 36) / rod_cols - 6))
+        rod_h = min(110, max(36, (h - 90) / rod_rows - 12))
+
+        for t_i in range(tens):
+            rr, cc = divmod(t_i, 10)
+            rx0 = 26 + cc * (rod_w + 6)
+            ry0 = 66 + rr * (rod_h + 10)
+            fill_c = "#e53935" if is_negative else "#ff8f00"
+            out_c = "#8e0000" if is_negative else "#b26a00"
+            board.create_rectangle(rx0, ry0, rx0 + rod_w, ry0 + rod_h, fill=fill_c, outline=out_c, width=2)
+            for seg in range(1, 10):
+                sy = ry0 + (rod_h * seg) / 10.0
+                board.create_line(rx0 + 2, sy, rx0 + rod_w - 2, sy, fill="#fff8e1", width=1)
+
+        if ones > 0:
+            ox_start = left_w + 22
+            for o_i in range(ones):
+                orow, ocol = divmod(o_i, 2)
+                cx = ox_start + ocol * 36 + 16
+                cy = 78 + orow * 38 + 14
+                fill_c = "#e53935" if is_negative else "#1e88e5"
+                out_c = "#8e0000" if is_negative else "#0d47a1"
+                draw_token(cx, cy, 13, shape_kind, fill_c, out_c, ghost=False)
+        return
+
     cols = 10
     rows = max(1, (count - 1) // cols + 1)
     pad_x = 26
@@ -406,6 +457,19 @@ def draw_visual_board(event=None):
     cell_w = avail_w / cols
     cell_h = min(avail_h / max(rows, 3), 68)
     radius = max(8, min(int(min(cell_w, cell_h) * 0.36), 22))
+
+    # Draw subtle 10-frame containers behind each row of 10
+    for r in range(rows):
+        ry0 = top_y + r * cell_h + 3
+        ry1 = top_y + (r + 1) * cell_h - 3
+        board.create_rectangle(
+            pad_x - 4, ry0, pad_x + cols * cell_w + 4, ry1,
+            fill="#f7eed7", outline="#d7cbb0", width=1
+        )
+        board.create_line(
+            pad_x + 5 * cell_w, ry0, pad_x + 5 * cell_w, ry1,
+            fill="#d7cbb0", width=1, dash=(3, 3)
+        )
 
     for idx in range(count):
         r = idx // cols
@@ -421,6 +485,7 @@ def draw_visual_board(event=None):
             fill_c, out_c = "#1e88e5", "#0d47a1"
 
         draw_token(cx, cy, radius, shape_kind, fill_c, out_c, ghost=False)
+
 
 def draw_subtraction_grid(w, h, start_count, take_count, shape_kind):
     remaining = max(0, start_count - take_count)
@@ -595,10 +660,13 @@ def draw_division_trays(w, h, dividend, divisor, shape_kind):
 # --- Calculator Actions ---
 def refresh_display():
     display_var.set(current_input)
+    awaiting_second = pending_op is not None and not just_evaluated and first_num is not None and current_input == "0"
     if bonk_warning:
         display_label.config(fg="#c62828", bg="#ffebee")
     elif current_input.startswith("-"):
         display_label.config(fg="#b71c1c", bg="#fdf6e3")
+    elif awaiting_second:
+        display_label.config(fg="#9e9078", bg="#fdf6e3")
     else:
         display_label.config(fg="#2b2b2b", bg="#fdf6e3")
 
@@ -633,7 +701,8 @@ def press_digit(d):
             current_input += d
 
     play_sound(CLICK_SOUND)
-    speak_text(d)
+    spoken_num = f"minus {current_input[1:]}" if current_input.startswith("-") else current_input
+    speak_text(spoken_num)
     refresh_display()
 
 def press_backspace():
@@ -647,6 +716,8 @@ def press_backspace():
     else:
         current_input = current_input[:-1]
     play_sound(CLEAR_SOUND)
+    spoken_num = f"minus {current_input[1:]}" if current_input.startswith("-") else current_input
+    speak_text(spoken_num)
     refresh_display()
 
 def press_clear():
@@ -760,6 +831,18 @@ def press_equals(silent=False):
 # --- Top Bar Toggles ---
 def toggle_mode():
     global bonk_warning
+    if not state["advanced_mode"]:
+        a, b = random.randint(4, 12), random.randint(4, 12)
+        ans = simpledialog.askinteger(
+            "Parent Check",
+            f"Unlock Advanced Mode (×, ÷, and negative numbers):\n\nWhat is {a} + {b}?",
+            parent=root,
+        )
+        if ans != a + b:
+            if ans is not None:
+                play_sound(BONK_SOUND)
+            return
+
     state["advanced_mode"] = not state["advanced_mode"]
     save_settings()
     bonk_warning = False
@@ -856,7 +939,7 @@ ui_font_family = "DejaVu Sans" if "DejaVu Sans" in tkfont.families() else "Helve
 top_bar = tk.Frame(root, bg="#dfd3b8", pady=7)
 top_bar.pack(fill=tk.X)
 
-top_btn_style = {"font": (ui_font_family, 12, "bold"), "fg": "white", "padx": 12, "pady": 4, "bd": 0}
+top_btn_style = {"font": (ui_font_family, 12, "bold"), "fg": "white", "padx": 12, "pady": 4, "bd": 0, "takefocus": 0}
 
 init_shape_name, _ = SHAPES[state["shape_idx"] % len(SHAPES)]
 shape_btn = tk.Button(
@@ -877,6 +960,7 @@ mode_btn = tk.Button(
     padx=10,
     pady=5,
     bd=0,
+    takefocus=0,
 )
 mode_btn.pack(side=tk.LEFT, padx=12)
 
@@ -947,6 +1031,7 @@ num_style = {
     "activebackground": "#efe4c8",
     "bd": 0,
     "relief": tk.FLAT,
+    "takefocus": 0,
 }
 
 digit_layout = [
@@ -974,6 +1059,7 @@ tk.Button(
     fg="#3b3222",
     activebackground="#c7b99b",
     bd=0,
+    takefocus=0,
 ).grid(row=3, column=2, sticky="nsew", padx=5, pady=5)
 
 # Extra-Large Clear (cols 0-1) and Equals (cols 2-3) on Row 4
@@ -986,6 +1072,7 @@ tk.Button(
     fg="white",
     activebackground="#ef6c00",
     bd=0,
+    takefocus=0,
 ).grid(row=4, column=0, columnspan=2, sticky="nsew", padx=5, pady=(6, 4))
 
 tk.Button(
@@ -997,6 +1084,7 @@ tk.Button(
     fg="white",
     activebackground="#388e3c",
     bd=0,
+    takefocus=0,
 ).grid(row=4, column=2, columnspan=2, sticky="nsew", padx=5, pady=(6, 4))
 
 # Operator Column (Column 3, Rows 0-3)
@@ -1004,24 +1092,24 @@ op_font = (ui_font_family, 25, "bold")
 
 plus_btn = tk.Button(
     keypad, text="+", command=lambda: press_operator("+"),
-    font=op_font, bg="#ff8f00", fg="white", activebackground="#ef6c00", bd=0
+    font=op_font, bg="#ff8f00", fg="white", activebackground="#ef6c00", bd=0, takefocus=0
 )
 plus_btn.grid(row=0, column=3, sticky="nsew", padx=5, pady=5)
 
 minus_btn = tk.Button(
     keypad, text="−", command=lambda: press_operator("-"),
-    font=op_font, bg="#1e88e5", fg="white", activebackground="#1565c0", bd=0
+    font=op_font, bg="#1e88e5", fg="white", activebackground="#1565c0", bd=0, takefocus=0
 )
 minus_btn.grid(row=1, column=3, sticky="nsew", padx=5, pady=5)
 
 mul_btn = tk.Button(
     keypad, text="×", command=lambda: press_operator("*"),
-    font=op_font, bg="#8e24aa", fg="white", activebackground="#6a1b9a", bd=0
+    font=op_font, bg="#8e24aa", fg="white", activebackground="#6a1b9a", bd=0, takefocus=0
 )
 
 div_btn = tk.Button(
     keypad, text="÷", command=lambda: press_operator("/"),
-    font=op_font, bg="#00897b", fg="white", activebackground="#00695c", bd=0
+    font=op_font, bg="#00897b", fg="white", activebackground="#00695c", bd=0, takefocus=0
 )
 
 apply_voice_ui()
