@@ -210,6 +210,21 @@ def speak_text(phrase):
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
+        elif system == "Windows":
+            safe_phrase = phrase.replace("'", "''")
+            ps_script = (
+                "Add-Type -AssemblyName System.Speech; "
+                "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                "$s.Rate = 1; "
+                f"$s.Speak('{safe_phrase}')"
+            )
+            creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            tts_process = subprocess.Popen(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=creation_flags,
+            )
     except Exception:
         pass
 
@@ -415,14 +430,28 @@ def init_stage_1_peekaboo():
             "wiggle": 0,
         })
 
+def get_canvas_pointer_xy(w, h):
+    """Returns the current mouse cursor position inside canvas coordinates."""
+    try:
+        px = canvas.winfo_pointerx() - canvas.winfo_rootx()
+        py = canvas.winfo_pointery() - canvas.winfo_rooty()
+        if 0 <= px <= w and 0 <= py <= h:
+            return [float(px), float(py)]
+    except Exception:
+        pass
+    # Safe neutral fallback off to the left away from fires if pointer is outside canvas
+    return [w * 0.22, h * 0.45]
+
+
 def init_stage_1_fire():
     global fire_windows, water_drops, steam_puffs, fire_round_resetting, hose_target
     fire_round_resetting = False
     water_drops = []
     steam_puffs = []
+    root.update_idletasks()
     w = max(800, canvas.winfo_width())
     h = max(460, canvas.winfo_height())
-    hose_target = [w * 0.45, h * 0.50]
+    hose_target = get_canvas_pointer_xy(w, h)
 
     b_left = w * 0.36
     b_right = w * 0.90
@@ -434,10 +463,12 @@ def init_stage_1_fire():
 
     fire_windows = []
     idx = 0
-    for r_y in rows:
-        for c_x in cols:
+    for r_i, r_y in enumerate(rows):
+        for c_i, c_x in enumerate(cols):
             fire_windows.append({
                 "id": idx,
+                "row": r_i,
+                "col": c_i,
                 "cx": c_x,
                 "cy": r_y,
                 "w": 84,
@@ -453,14 +484,14 @@ def init_stage_1_kitchen():
     fire_round_resetting = False
     water_drops = []
     steam_puffs = []
+    root.update_idletasks()
     w = max(800, canvas.winfo_width())
     h = max(460, canvas.winfo_height())
-    hose_target = [w * 0.45, h * 0.50]
+    hose_target = get_canvas_pointer_xy(w, h)
 
     counter_y = h * 0.62
     floor_y = h * 0.88
 
-    # 8 possible fire hazards aligned with the w*0.34..w*0.84 kitchen layout
     spots = [
         ("cabinet",       w * 0.615, h * 0.30,       88, 66),
         ("cabinet",       w * 0.765, h * 0.30,       88, 66),
@@ -472,7 +503,6 @@ def init_stage_1_kitchen():
         ("trash",         w * 0.90,  floor_y - 126,  68, 60),
     ]
 
-    # Pick 5 to 6 items to catch fire this round
     num_fires = random.randint(5, 6)
     burning_indices = set(random.sample(range(len(spots)), num_fires))
 

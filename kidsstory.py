@@ -32,6 +32,8 @@ import threading
 import time
 import tkinter as tk
 import colorsys
+import platform
+import wave
 from tkinter import messagebox, simpledialog
 from PIL import Image, ImageOps, ImageTk
 
@@ -39,10 +41,11 @@ LOGIC_W, LOGIC_H = 750, 420
 MIN_W, MIN_H = 1024, 600
 MAX_RECORD_SECONDS = 30
 
-ASSETS_DIR = "story_assets"
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+ASSETS_DIR = os.path.join(BASE_DIR, "story_assets")
 MANIFEST_PATH = os.path.join(ASSETS_DIR, "manifest.json")
-DRAWINGS_DIR = "drawings"
-STORIES_DIR = "stories"
+DRAWINGS_DIR = os.path.join(BASE_DIR, "drawings")
+STORIES_DIR = os.path.join(BASE_DIR, "stories")
 SESSION_PATH = os.path.join(STORIES_DIR, "last_session.json")
 
 
@@ -203,7 +206,6 @@ class KidsStoryApp:
         self.root.geometry("1024x600")
         self.root.configure(bg="#2B3A4A")
         self.root.attributes("-fullscreen", True)
-        self.root.attributes("-topmost", True)
         self.root.update_idletasks()
         sw = max(MIN_W, self.root.winfo_screenwidth())
         sh = max(MIN_H, self.root.winfo_screenheight())
@@ -265,36 +267,20 @@ class KidsStoryApp:
             self.show_start_menu(silent=True)
         self.root.after(250, self.on_startup)
 
-    def _set_topmost(self, enabled):
-        try:
-            self.root.attributes("-topmost", bool(enabled))
-        except Exception:
-            pass
-
     def _run_modal(self, fn):
-        """Temporarily lowers -topmost so a modal dialog or prompt stays visible on top."""
-        self._set_topmost(False)
         try:
             return fn()
         finally:
-            self._set_topmost(True)
             self.root.focus_force()
 
     def _make_dialog(self, title, w_ratio=0.78, h_ratio=0.78):
-        self._set_topmost(False)
         dlg = tk.Toplevel(self.root)
         dlg.title(title)
         dlg.geometry(self._dialog_geometry(w_ratio, h_ratio))
         dlg.configure(bg="#2C3E50")
         dlg.transient(self.root)
         dlg.grab_set()
-        dlg.attributes("-topmost", True)
 
-        def on_dlg_close(event):
-            if event.widget is dlg:
-                self._set_topmost(True)
-
-        dlg.bind("<Destroy>", on_dlg_close)
         return dlg
 
     # ---------- Asset & Audio Helpers ----------
@@ -329,6 +315,39 @@ class KidsStoryApp:
         return raw
 
 
+    def _spawn_tts_process(self, text, rate_wpm=145, pitch=55):
+        system = platform.system()
+        if system == "Linux":
+            for cmd in ("espeak-ng", "espeak"):
+                if shutil.which(cmd):
+                    return subprocess.Popen(
+                        [cmd, "-s", str(rate_wpm), "-p", str(pitch), text],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+        elif system == "Darwin":
+            return subprocess.Popen(
+                ["say", "-r", str(rate_wpm + 15), text],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        elif system == "Windows":
+            safe_text = text.replace("'", "''")
+            ps_script = (
+                "Add-Type -AssemblyName System.Speech; "
+                "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                "$s.Rate = 0; "
+                f"$s.Speak('{safe_text}')"
+            )
+            creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            return subprocess.Popen(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=creation_flags,
+            )
+        return None
+
     def speak(self, text, on_done=None, force=False):
         self.stop_speech()
         if not force and not getattr(self, "speech_enabled", True):
@@ -344,14 +363,15 @@ class KidsStoryApp:
         gen = self.speech_gen
 
         def worker():
+            proc = None
             try:
-                self.speech_proc = subprocess.Popen(
-                    ["espeak-ng", "-s", "145", "-p", "55", text],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-                self.speech_proc.wait()
-            except FileNotFoundError:
+                proc = self._spawn_tts_process(text)
+                self.speech_proc = proc
+                if proc is not None:
+                    proc.wait()
+                else:
+                    time.sleep(max(0.5, len(text.split()) * 0.35))
+            except Exception:
                 pass
             finally:
                 self.speech_proc = None
@@ -369,6 +389,43 @@ class KidsStoryApp:
                 pass
         self.speech_proc = None
 
+    def _get_wav_duration_sec(self, wav_path):
+        try:
+            with wave.open(wav_path, "rb") as wf:
+                frames = wf.getnframes()
+                rate = wf.getframerate()
+                if rate > 0:
+                    return frames / float(rate)
+        except Exception:
+            pass
+        return 1.5
+
+    def _start_wav_playback(self, wav_path):
+        self.stop_audio_playback()
+        system = platform.system()
+        self.play_end_time = 0.0
+        if system == "Linux":
+            self.play_proc = subprocess.Popen(
+                ["aplay", "-q", wav_path],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        elif system == "Darwin":
+            self.play_proc = subprocess.Popen(
+                ["afplay", wav_path],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        elif system == "Windows":
+            import winsound
+            winsound.PlaySound(wav_path, winsound.SND_FILENAME | winsound.SND_ASYNC)
+            self.play_end_time = time.monotonic() + self._get_wav_duration_sec(wav_path)
+
+    def _is_wav_playing(self):
+        if self.play_proc is not None:
+            return self.play_proc.poll() is None
+        return getattr(self, "play_end_time", 0.0) > time.monotonic()
+
     def stop_audio_playback(self):
         if self.play_proc and self.play_proc.poll() is None:
             try:
@@ -376,11 +433,18 @@ class KidsStoryApp:
             except Exception:
                 pass
         self.play_proc = None
+        if getattr(self, "play_end_time", 0.0) > 0:
+            self.play_end_time = 0.0
+            if platform.system() == "Windows":
+                try:
+                    import winsound
+                    winsound.PlaySound(None, 0)
+                except Exception:
+                    pass
 
     def _normalize_wav(self, wav_path, target_rms=7000, max_gain=35.0):
         import math
         import struct
-        import wave
         if not os.path.exists(wav_path) or os.path.getsize(wav_path) <= 1024:
             return
         try:
@@ -394,7 +458,6 @@ class KidsStoryApp:
                 return
             samples = struct.unpack(f"<{count}h", raw)
 
-            # Remove DC offset
             mean_val = sum(samples) / float(count)
             centered = [s - mean_val for s in samples]
 
@@ -406,7 +469,6 @@ class KidsStoryApp:
             if gain <= 1.05:
                 return
 
-            # Smooth soft-knee limiter above 24000 so loud words never harsh-clip
             knee = 24000.0
             headroom = 32500.0 - knee
             boosted = []
@@ -425,13 +487,19 @@ class KidsStoryApp:
         except Exception:
             pass
 
+    def _is_recording_active(self):
+        if self.rec_proc is not None and self.rec_proc.poll() is None:
+            return True
+        stop_ev = getattr(self, "rec_stop_event", None)
+        return stop_ev is not None and not stop_ev.is_set()
 
     def stop_recording(self, update_ui=True):
-        was_recording = self.rec_proc is not None and self.rec_proc.poll() is None
+        was_recording = self._is_recording_active()
         if self.rec_timer_id:
             self.root.after_cancel(self.rec_timer_id)
             self.rec_timer_id = None
-        if was_recording:
+
+        if self.rec_proc is not None and self.rec_proc.poll() is None:
             try:
                 self.rec_proc.send_signal(signal.SIGINT)
                 self.rec_proc.wait(timeout=1.5)
@@ -441,10 +509,20 @@ class KidsStoryApp:
                 except Exception:
                     pass
         self.rec_proc = None
+
+        if getattr(self, "rec_stop_event", None) is not None:
+            self.rec_stop_event.set()
+            th = getattr(self, "rec_thread", None)
+            if th and th.is_alive():
+                th.join(timeout=1.5)
+            self.rec_stop_event = None
+            self.rec_thread = None
+
         if was_recording and self.pages:
             self._normalize_wav(self.get_page_wav_path())
         if update_ui:
             self.update_voice_controls()
+
 
     def stop_all_media(self):
         if getattr(self, "_hover_after_id", None):
@@ -1398,14 +1476,17 @@ class KidsStoryApp:
         if not getattr(self, "speech_enabled", True):
             return
         self.stop_speech()
-        try:
-            self.speech_proc = subprocess.Popen(
-                ["espeak-ng", "-v", "en-us+f3", "-s", "195", "-p", "65", "[['?V:?oU]]"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        except FileNotFoundError:
-            pass
+        if platform.system() == "Linux" and shutil.which("espeak-ng"):
+            try:
+                self.speech_proc = subprocess.Popen(
+                    ["espeak-ng", "-v", "en-us+f3", "-s", "195", "-p", "65", "[['?V:?oU]]"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                return
+            except Exception:
+                pass
+        self.speak("Uh oh!")
 
     def push_undo(self):
         if not self.pages:
@@ -1852,14 +1933,14 @@ class KidsStoryApp:
             activeforeground="white",
             bd=2,
             relief="raised",
-            width=60,
+            width=58,
             height=62,
             takefocus=0,
             cursor="hand2",
             command=self.open_scene_picker,
         )
         scene_btn.image = scene_icon
-        scene_btn.pack(side="left", padx=(6, 6), pady=5)
+        scene_btn.pack(side="left", padx=(4, 4), pady=5)
         self._bind_hover_speech(
             scene_btn,
             "Change background picture.",
@@ -1922,12 +2003,21 @@ class KidsStoryApp:
                 font=("Sans", 8, "bold"),
             ).pack(side="top", pady=(2, 0))
 
-        for entry in page_items:
+        # Uniform grid container so all sticker buttons span the remaining width evenly
+        stickers_box = tk.Frame(self.tray_frame, bg="#1F2D3D")
+        stickers_box.pack(side="left", fill="both", expand=True, padx=(2, 4), pady=5)
+        stickers_box.grid_rowconfigure(0, weight=1)
+
+        slot_count = max(per_page, len(page_items))
+        for col_i in range(slot_count):
+            stickers_box.grid_columnconfigure(col_i, weight=1, uniform="sticker_slot")
+
+        for col_i, entry in enumerate(page_items):
             pid, label = entry[0], entry[1]
             ppath = os.path.join(ASSETS_DIR, "props", f"{pid}.png")
-            thumb = self.get_icon_thumb(ppath, size=(40, 36))
+            thumb = self.get_icon_thumb(ppath, size=(38, 34))
             b = tk.Button(
-                self.tray_frame,
+                stickers_box,
                 image=thumb,
                 text=label.split()[-1],
                 compound="top",
@@ -1936,20 +2026,17 @@ class KidsStoryApp:
                 fg="#1C2833",
                 activebackground="#F9E79F",
                 bd=0,
-                width=58,
-                height=62,
                 takefocus=0,
                 cursor="hand2",
-                command=lambda p=pid: self.queue_prop_placement(p),
             )
             b.config(
-                command=lambda p=pid, btn=b: self.queue_prop_placement(
+                command=lambda p=pid, btn=b, box=stickers_box: self.queue_prop_placement(
                     p,
-                    self.to_logic_xy(btn.winfo_x() + btn.winfo_width() // 2, 0)[0],
+                    self.to_logic_xy(box.winfo_x() + btn.winfo_x() + btn.winfo_width() // 2, 0)[0],
                 )
             )
             b.image = thumb
-            b.pack(side="left", padx=1, pady=5)
+            b.grid(row=0, column=col_i, sticky="nsew", padx=2)
 
 
     def toggle_mode(self):
@@ -2007,8 +2094,8 @@ class KidsStoryApp:
         return os.path.exists(path) and os.path.getsize(path) > 1024
 
     def update_voice_controls(self):
-        is_rec = self.rec_proc is not None and self.rec_proc.poll() is None
-        is_play = self.play_proc is not None and self.play_proc.poll() is None
+        is_rec = self._is_recording_active()
+        is_play = self._is_wav_playing()
         has_wav = self.has_valid_recording()
 
         if is_rec:
@@ -2051,36 +2138,78 @@ class KidsStoryApp:
     def start_recording(self):
         self.stop_all_media()
         wav_path = self.get_page_wav_path()
-        base_cmd = ["arecord", "-q", "-f", "S16_LE", "-r", "16000", "-c", "1", "-t", "wav"]
 
-        try:
-            proc = subprocess.Popen(
-                base_cmd + [wav_path],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            time.sleep(0.35)
-            # If 'default' failed immediately (e.g. antiX dmix-only config), fall back to plughw
-            if proc.poll() is not None:
-                fallback_dev = self._detect_capture_device()
+        if platform.system() == "Linux":
+            base_cmd = ["arecord", "-q", "-f", "S16_LE", "-r", "16000", "-c", "1", "-t", "wav"]
+            try:
                 proc = subprocess.Popen(
-                    base_cmd[:1] + ["-D", fallback_dev] + base_cmd[1:] + [wav_path],
+                    base_cmd + [wav_path],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
-            self.rec_proc = proc
-        except FileNotFoundError:
-            messagebox.showerror("Microphone Tool Missing", "arecord (alsa-utils) is not installed.")
-            return
+                time.sleep(0.35)
+                if proc.poll() is not None:
+                    fallback_dev = self._detect_capture_device()
+                    proc = subprocess.Popen(
+                        base_cmd[:1] + ["-D", fallback_dev] + base_cmd[1:] + [wav_path],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                self.rec_proc = proc
+            except FileNotFoundError:
+                self._run_modal(
+                    lambda: messagebox.showerror(
+                        "Microphone Tool Missing",
+                        "arecord (alsa-utils) is not installed.",
+                        parent=self.root,
+                    )
+                )
+                return
+        else:
+            try:
+                import sounddevice as sd
+            except ImportError:
+                self._run_modal(
+                    lambda: messagebox.showinfo(
+                        "Microphone Setup",
+                        "To record voice on Windows/macOS, install sounddevice:\n\npip install sounddevice",
+                        parent=self.root,
+                    )
+                )
+                return
+
+            stop_ev = threading.Event()
+            self.rec_stop_event = stop_ev
+
+            def record_worker():
+                try:
+                    with wave.open(wav_path, "wb") as wf:
+                        wf.setnchannels(1)
+                        wf.setsampwidth(2)
+                        wf.setframerate(16000)
+
+                        def callback(indata, frames, time_info, status):
+                            wf.writeframes(bytes(indata))
+
+                        with sd.RawInputStream(
+                            samplerate=16000, channels=1, dtype="int16", callback=callback
+                        ):
+                            while not stop_ev.is_set():
+                                time.sleep(0.05)
+                except Exception:
+                    stop_ev.set()
+
+            self.rec_thread = threading.Thread(target=record_worker, daemon=True)
+            self.rec_thread.start()
 
         self.rec_seconds = 0
         self.update_voice_controls()
         self.tick_recording()
 
-
     def tick_recording(self):
-        if not self.rec_proc or self.rec_proc.poll() is not None:
+        if not self._is_recording_active():
             self.rec_proc = None
+            self.rec_stop_event = None
             self.update_voice_controls()
             return
         self.rec_seconds += 1
@@ -2102,21 +2231,18 @@ class KidsStoryApp:
         self.stop_all_media()
         wav_path = self.get_page_wav_path()
         try:
-            self.play_proc = subprocess.Popen(
-                ["aplay", "-q", wav_path],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        except FileNotFoundError:
+            self._start_wav_playback(wav_path)
+        except Exception:
             return
         self.update_voice_controls()
         self.poll_editor_playback()
 
     def poll_editor_playback(self):
-        if self.play_proc and self.play_proc.poll() is None:
+        if self._is_wav_playing():
             self.root.after(150, self.poll_editor_playback)
         else:
             self.play_proc = None
+            self.play_end_time = 0.0
             self.update_voice_controls()
 
     def delete_current_voice(self):
@@ -2500,10 +2626,8 @@ class KidsStoryApp:
                 parent=parent_dlg,
             )
         )
-        # Re-raise parent_dlg above root since _run_modal restored root's -topmost
-        self._set_topmost(False)
+        # Re-raise parent_dlg above root
         if parent_dlg.winfo_exists():
-            parent_dlg.attributes("-topmost", True)
             parent_dlg.lift()
 
         if ans is None:
@@ -2511,7 +2635,6 @@ class KidsStoryApp:
         if ans != a + b:
             messagebox.showinfo("Cancelled", "That answer wasn't right. Story was not deleted.", parent=parent_dlg)
             if parent_dlg.winfo_exists():
-                parent_dlg.attributes("-topmost", True)
                 parent_dlg.lift()
             return
 
@@ -2521,7 +2644,6 @@ class KidsStoryApp:
         except Exception as exc:
             messagebox.showerror("Delete Failed", f"Could not delete story:\n{exc}", parent=parent_dlg)
             if parent_dlg.winfo_exists():
-                parent_dlg.attributes("-topmost", True)
                 parent_dlg.lift()
             return
 
@@ -2736,13 +2858,9 @@ class KidsStoryApp:
             self.play_badge.config(text="🔊 Playing Recorded Voice", fg="#1E8449")
             wav_path = self.get_page_wav_path(self.page_idx)
             try:
-                self.play_proc = subprocess.Popen(
-                    ["aplay", "-q", wav_path],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
+                self._start_wav_playback(wav_path)
                 self.poll_book_voice()
-            except FileNotFoundError:
+            except Exception:
                 self.on_play_page_finished()
         elif txt:
             self.play_badge.config(text="🗣️ Reading Story Words", fg="#2980B9")
@@ -2755,10 +2873,11 @@ class KidsStoryApp:
     def poll_book_voice(self):
         if not self.play_mode:
             return
-        if self.play_proc and self.play_proc.poll() is None:
+        if self._is_wav_playing():
             self.play_poll_id = self.root.after(150, self.poll_book_voice)
         else:
             self.play_proc = None
+            self.play_end_time = 0.0
             self.on_play_page_finished()
 
     def play_highlighted_sentences(self, full_text):
