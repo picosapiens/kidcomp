@@ -34,6 +34,7 @@ LOCK_FILE = "/tmp/kids-launcher.lock"
 # (Button Label, Icon Base Name, Launch Target, Is Python Script, Muted Tile Color)
 APPS = [
     ("Paint",        "kidspaint",    "kidspaint.py",    True, "#8E6C68"),  # Muted terracotta
+    ("Print Shop",   "kidsprint",    "kidsprint.py",    True, "#6B7C6E"),  # Muted olive-sage
     ("Mouse",        "kidsmouse",    "kidsmouse.py",    True, "#9A7B5C"),  # Warm clay
     ("Robot Lab",    "kidsrobot",    "kidsrobot.py",    True, "#8F8258"),  # Soft ochre
     ("Xylophone",    "kidsxylo",     "kidsxylo.py",     True, "#856072"),  # Muted rose-plum
@@ -48,7 +49,7 @@ APPS = [
 BG_COLOR = "#252A30"
 TEXT_COLOR = "#F4F6F7"
 FULLSCREEN_EXTERNAL_APPS = {"ktuberling", "klettres"}
-GRID_COLS = 5
+GRID_COLS = 4
 ICON_SIZE = 72
 
 
