@@ -33,21 +33,22 @@ LOCK_FILE = "/tmp/kids-launcher.lock"
 
 # (Button Label, Icon Base Name, Launch Target, Is Python Script, Muted Tile Color)
 APPS = [
-    ("Paint",        "kidspaint",    "kidspaint.py",  True,  "#8E6C68"),  # Muted terracotta
-    ("Mouse",        "kidsmouse",    "kidsmouse.py",  True,  "#9A7B5C"),  # Warm clay
-    ("Robot Lab",    "kidsrobot",    "kidsrobot.py",  True,  "#8F8258"),  # Soft ochre
-    ("Typewriter",   "kidstype",     "kidstype.py",   True,  "#5E8371"),  # Sage green
-    ("Story Writer", "kidsstory",    "kidsstory.py",  True,  "#5A7D82"),  # Dusty teal
-    ("Keyboard",     "kidskeyboard", "kidskeyboard.py", True,  "#5D738A"),  # Slate blue
-    ("Calc",         "kidscalc",     "kidscalc.py",   True,  "#746785"),  # Muted plum
-    ("Dictionary",   "kidsdict",     "kidsdict.py",   True,  "#566573"),  # Cool charcoal
-    ("Wikipedia",    "kidswiki",     "kidswiki.py",   True,  "#54728C"),  # Steel blue
+    ("Paint",        "kidspaint",    "kidspaint.py",    True, "#8E6C68"),  # Muted terracotta
+    ("Mouse",        "kidsmouse",    "kidsmouse.py",    True, "#9A7B5C"),  # Warm clay
+    ("Robot Lab",    "kidsrobot",    "kidsrobot.py",    True, "#8F8258"),  # Soft ochre
+    ("Xylophone",    "kidsxylo",     "kidsxylo.py",     True, "#856072"),  # Muted rose-plum
+    ("Typewriter",   "kidstype",     "kidstype.py",     True, "#5E8371"),  # Sage green
+    ("Story Writer", "kidsstory",    "kidsstory.py",    True, "#5A7D82"),  # Dusty teal
+    ("Keyboard",     "kidskeyboard", "kidskeyboard.py", True, "#5D738A"),  # Slate blue
+    ("Calc",         "kidscalc",     "kidscalc.py",     True, "#746785"),  # Muted plum
+    ("Dictionary",   "kidsdict",     "kidsdict.py",     True, "#566573"),  # Cool charcoal
+    ("Wikipedia",    "kidswiki",     "kidswiki.py",     True, "#54728C"),  # Steel blue
 ]
 
 BG_COLOR = "#252A30"
 TEXT_COLOR = "#F4F6F7"
 FULLSCREEN_EXTERNAL_APPS = {"ktuberling", "klettres"}
-GRID_COLS = 3
+GRID_COLS = 5
 ICON_SIZE = 72
 
 
