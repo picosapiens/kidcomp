@@ -20,6 +20,7 @@ Note that you can exit the suite using Ctrl+Shift+Q from the launcher (main menu
 If using the icewm-minimal session type, it ignores most startup files. If you want the launcher to start automatically when the user logs in, you have to put it into the configuration for the session itself. The procedure is something like this:
 
 Click on Menu > Control Centre > Session, and go to User Desktop Session. Add this line after the ```if/fi``` block under ```Disable window manager startup by renaming the startup file if a minimal session was chosen.'''
+
 ```(sleep 1 && "/home/user/kidcomp/launcher.py" > /tmp/kids-autostart.log 2>&1) &```
 
 You may also wish to run this so moving the cursor to the bottom edge of the screen never reveals the IceWM taskbar:
