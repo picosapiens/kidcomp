@@ -1461,6 +1461,74 @@ def new_blank_long_song():
     status_lbl.config(text=f"Started {badge} My Song {new_num} (previous song auto-saved!).")
     speak_text("New song!")
 
+def rename_active_long_song():
+    if is_simple_mode():
+        play_uh_oh()
+        status_lbl.config(text="Unlock Scale: Major 8 first to rename songs!")
+        return
+
+    stop_comp_playback()
+    play_ui_click()
+    songs, idx = _ensure_long_songs()
+    curr_song = songs[idx]
+
+    dlg = tk.Toplevel(root)
+    dlg.title("Rename Song")
+    dlg.configure(bg="#fdf6e3")
+    dlg.geometry("440x210+292+190")
+    dlg.transient(root)
+    dlg.grab_set()
+
+    tk.Label(
+        dlg,
+        text="Change Song Title",
+        font=(ui_font, 14, "bold"),
+        bg="#fdf6e3",
+        fg="#3e2723",
+    ).pack(pady=(14, 4))
+
+    tk.Label(
+        dlg,
+        text="Type a new name for this song:",
+        font=(ui_font, 11),
+        bg="#fdf6e3",
+        fg="#5c4d36",
+    ).pack(pady=(0, 8))
+
+    ent = tk.Entry(dlg, font=(ui_font, 15, "bold"), justify="center", width=24)
+    ent.insert(0, curr_song.get("name", f"My Song {idx + 1}"))
+    ent.select_range(0, tk.END)
+    ent.pack(pady=4)
+    ent.focus_set()
+
+    def save_name(event=None):
+        new_title = ent.get().strip()
+        if not new_title:
+            play_uh_oh()
+            return
+        curr_song["name"] = new_title
+        save_settings()
+        _update_song_counter_label()
+        play_ui_click()
+        status_lbl.config(
+            text=f"Song Maker: {curr_song.get('badge', '♪')} {new_title} — Auto-saves as you edit!"
+        )
+        speak_text(new_title)
+        dlg.destroy()
+
+    ent.bind("<Return>", save_name)
+
+    btn_row = tk.Frame(dlg, bg="#fdf6e3")
+    btn_row.pack(pady=12)
+    tk.Button(
+        btn_row, text="Save Title", command=save_name,
+        font=(ui_font, 11, "bold"), bg="#2e7d32", fg="white", padx=14, pady=5, bd=0, cursor="hand2"
+    ).pack(side=tk.LEFT, padx=8)
+    tk.Button(
+        btn_row, text="Cancel", command=dlg.destroy,
+        font=(ui_font, 11, "bold"), bg="#6d4c41", fg="white", padx=14, pady=5, bd=0, cursor="hand2"
+    ).pack(side=tk.LEFT, padx=8)
+
 # --- Visual Song Gallery Browser & Parent-Checked Deletion ---
 def open_song_gallery():
     stop_comp_playback()
@@ -1868,6 +1936,7 @@ def _apply_scale_mode(simple):
     draw_xylophone()
     refresh_loop_grid_ui()
     refresh_comp_grid_ui()
+    _update_rename_btn_visibility()
     if mode == "FREE":
         status_lbl.config(text=_default_free_status())
     elif mode == "ECHO":
@@ -2777,6 +2846,23 @@ for p in range(4):
 
 tk.Button(comp_ctrl, text="+ New Song", command=new_blank_long_song, bg="#00897b", **ctrl_btn).pack(fill=tk.X, pady=2)
 my_songs_btn = tk.Button(comp_ctrl, text="★ Songs (1/1)", command=open_song_gallery, bg="#6d4c41", **ctrl_btn)
+rename_song_btn = tk.Button(
+    comp_ctrl,
+    text="✎ Rename",
+    command=rename_active_long_song,
+    bg="#0288d1",
+    **ctrl_btn,
+)
+
+def _update_rename_btn_visibility():
+    if "rename_song_btn" not in globals():
+        return
+    if is_simple_mode():
+        rename_song_btn.pack_forget()
+    else:
+        rename_song_btn.pack(fill=tk.X, pady=2, after=my_songs_btn)
+
+
 my_songs_btn.pack(fill=tk.X, pady=2)
 tk.Button(comp_ctrl, text="Full Song", command=load_full_song_preset, bg="#8e24aa", **ctrl_btn).pack(fill=tk.X, pady=2)
 comp_undo_btn = tk.Button(
@@ -2805,10 +2891,11 @@ root.bind_all("<KeyPress>", on_key_press)
 _restore_autosaved_loop()
 saved_page = state.get("comp_page", 0)
 _load_active_long_song()
-set_comp_page(saved_page)
+_update_rename_btn_visibility()
 refresh_loop_grid_ui()
 saved_mode = state.get("mode", "FREE")
 if saved_mode in ("COMPOSE", "ECHO"):
     set_mode(saved_mode, speak=False)
+set_comp_page(saved_page)
 root.mainloop()
 
