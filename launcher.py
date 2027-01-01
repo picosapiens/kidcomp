@@ -53,6 +53,7 @@ APPS = [
     ("Calc",         "kidscalc",     "kidscalc.py",     True, "#746785"),  # Muted plum
     ("Dictionary",   "kidsdict",     "kidsdict.py",     True, "#566573"),  # Cool charcoal
     ("Wikipedia",    "kidswiki",     "kidswiki.py",     True, "#54728C"),  # Steel blue
+    ("Tiles",       "kidstiles",    "kidstiles.py",     True, "#8A715B"),
 ]
 
 BG_COLOR = "#252A30"
