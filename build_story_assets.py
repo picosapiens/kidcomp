@@ -1,8 +1,19 @@
 #!/usr/bin/env python3
 """
 build_story_assets.py
-Generates 7 cartoon backgrounds, 210 transparent stickers (21 per category =
+Generates cartoon backgrounds, 210 transparent stickers (21 per category =
 3 full pages in Advanced Mode), and story_assets/manifest.json for KidStory.
+
+Can also be imported as a library to render or save individual backgrounds
+and stickers (or the entire asset set) at any positive scale factor:
+
+    import build_story_assets as bsa
+
+    bg = bsa.render_background("woods", scale=2)      # 1500x840 RGB Image
+    prop = bsa.render_prop("rocket", scale=4)         # 384x384 RGBA Image
+    bsa.draw_background("space", "space_2x.png", scale=2)
+    bsa.draw_prop("bear", "bear_4x.png", scale=4)
+    bsa.build_all(assets_dir="story_assets_hd", scale=2)
 """
 # Copyright (C) 2026 Picosapiens
 #
@@ -36,261 +47,378 @@ PROP_SIZE = 96
 INK = "#1C2833"
 
 
-def draw_backgrounds():
-    os.makedirs(BG_DIR, exist_ok=True)
+BACKGROUND_IDS = (
+    "blank",
+    "woods",
+    "space",
+    "ocean",
+    "town",
+    "castle",
+    "home",
+    "blank_night",
+    "woods_cabin",
+    "space_ship",
+    "ocean_beach",
+    "town_shop",
+    "castle_hall",
+    "home_yard",
+    "town_park",
+)
+
+
+def _validate_scale(scale):
+    if (
+        isinstance(scale, bool)
+        or not isinstance(scale, (int, float))
+        or not math.isfinite(scale)
+        or scale <= 0
+    ):
+        raise ValueError(f"scale must be a positive finite number, got {scale!r}")
+    return scale
+
+
+class _ScaledDraw:
+    """Thin ImageDraw wrapper that scales coordinates, radii, and stroke widths."""
+
+    def __init__(self, draw, scale):
+        self._draw = draw
+        self._scale = scale
+
+    def _xy(self, xy):
+        if not xy:
+            return xy
+        s = self._scale
+        if isinstance(xy[0], (tuple, list)):
+            return [(x * s, y * s) for x, y in xy]
+        return [v * s for v in xy]
+
+    def _w(self, width):
+        if width <= 0:
+            return 0
+        return max(1, round(width * self._scale))
+
+    def _shape_kwargs(self, fill, outline, width):
+        kw = {"fill": fill, "outline": outline}
+        if outline is not None:
+            kw["width"] = self._w(width)
+        return kw
+
+    def arc(self, xy, start, end, fill=None, width=1):
+        self._draw.arc(self._xy(xy), start, end, fill=fill, width=self._w(width))
+
+    def chord(self, xy, start, end, fill=None, outline=None, width=1):
+        self._draw.chord(
+            self._xy(xy), start, end, **self._shape_kwargs(fill, outline, width)
+        )
+
+    def ellipse(self, xy, fill=None, outline=None, width=1):
+        self._draw.ellipse(
+            self._xy(xy), **self._shape_kwargs(fill, outline, width)
+        )
+
+    def line(self, xy, fill=None, width=1, joint=None):
+        eff_width = width if width > 0 else 1
+        self._draw.line(
+            self._xy(xy), fill=fill, width=self._w(eff_width), joint=joint
+        )
+
+    def polygon(self, xy, fill=None, outline=None, width=1):
+        self._draw.polygon(
+            self._xy(xy), **self._shape_kwargs(fill, outline, width)
+        )
+
+    def rectangle(self, xy, fill=None, outline=None, width=1):
+        self._draw.rectangle(
+            self._xy(xy), **self._shape_kwargs(fill, outline, width)
+        )
+
+    def rounded_rectangle(self, xy, radius=0, fill=None, outline=None, width=1):
+        self._draw.rounded_rectangle(
+            self._xy(xy),
+            radius=radius * self._scale,
+            **self._shape_kwargs(fill, outline, width),
+        )
+
+
+def _new_canvas(mode, width, height, color, scale):
+    scale = _validate_scale(scale)
+    if scale == 1:
+        img = Image.new(mode, (width, height), color)
+        return img, ImageDraw.Draw(img)
+    scaled_w = max(1, round(width * scale))
+    scaled_h = max(1, round(height * scale))
+    img = Image.new(mode, (scaled_w, scaled_h), color)
+    return img, _ScaledDraw(ImageDraw.Draw(img), scale)
+
+
+def _generate_bg_stars():
     rng = random.Random(42)
+    space = [
+        (rng.randint(16, BG_W - 16), rng.randint(16, 295), rng.choice([3, 4]))
+        for _ in range(42)
+    ]
+    blank_night = [
+        (rng.randint(16, BG_W - 16), rng.randint(16, 275), rng.choice([3, 4]))
+        for _ in range(40)
+    ]
+    space_ship = [
+        (rng.randint(220, BG_W - 220), rng.randint(48, 140))
+        for _ in range(30)
+    ]
+    return {"space": space, "blank_night": blank_night, "space_ship": space_ship}
 
-    # 1. Blank Page
-    img = Image.new("RGB", (BG_W, BG_H), "#FFFDF7")
-    d = ImageDraw.Draw(img)
-    d.rectangle([6, 6, BG_W - 7, BG_H - 7], outline="#EAECEE", width=3)
-    img.save(os.path.join(BG_DIR, "blank.png"))
 
-    # 2. Woods
-    img = Image.new("RGB", (BG_W, BG_H), "#AED6F1")
-    d = ImageDraw.Draw(img)
-    d.ellipse([60, 35, 130, 105], fill="#F7DC6F")
-    for cx, cy in [(220, 60), (480, 50), (620, 80)]:
-        d.ellipse([cx, cy, cx + 90, cy + 40], fill="#FFFFFF")
-        d.ellipse([cx + 25, cy - 12, cx + 75, cy + 32], fill="#FFFFFF")
-    d.rectangle([0, 260, BG_W, BG_H], fill="#58D68D")
-    d.rectangle([0, 315, BG_W, BG_H], fill="#28B463")
-    for tx in [70, 190, 560, 670]:
-        d.rectangle([tx - 10, 200, tx + 10, 290], fill="#7E5109", outline=INK, width=2)
-        d.ellipse([tx - 42, 130, tx + 42, 215], fill="#1E8449", outline=INK, width=2)
-    img.save(os.path.join(BG_DIR, "woods.png"))
+_BG_STARS = _generate_bg_stars()
 
-    # 3. Space (with properly occluded ring behind planet)
-    img = Image.new("RGB", (BG_W, BG_H), "#17202A")
-    d = ImageDraw.Draw(img)
-    for _ in range(42):
-        sx, sy = rng.randint(16, BG_W - 16), rng.randint(16, 295)
-        r = rng.choice([3, 4])
-        d.ellipse([sx - r, sy - r, sx + r, sy + r], fill="#FEF9E7")
-    d.arc([535, 70, 675, 102], 180, 360, fill="#F7DC6F", width=4)
-    d.ellipse([560, 40, 650, 130], fill="#AF7AC5", outline="#F1C40F", width=3)
-    d.arc([535, 70, 675, 102], 0, 180, fill="#F7DC6F", width=4)
-    d.chord([-60, 310, BG_W + 60, 540], 180, 360, fill="#5D6D7E", outline="#85929E", width=3)
-    for cx, cy, cr in [(160, 365, 24), (390, 350, 32), (590, 372, 20)]:
-        d.ellipse([cx - cr, cy - cr // 2, cx + cr, cy + cr // 2], fill="#34495E", outline="#85929E", width=2)
-    img.save(os.path.join(BG_DIR, "space.png"))
 
-    # 4. Ocean
-    img = Image.new("RGB", (BG_W, BG_H), "#85C1E9")
-    d = ImageDraw.Draw(img)
-    d.rectangle([0, 95, BG_W, BG_H], fill="#2E86C1")
-    for wx in range(0, BG_W, 50):
-        d.arc([wx, 82, wx + 50, 108], 180, 360, fill="#D6EAF8", width=3)
-    d.rectangle([0, 355, BG_W, BG_H], fill="#F5CBA7")
-    for kx in [80, 110, 640, 675]:
-        d.line([(kx, 360), (kx - 8, 310), (kx + 8, 260), (kx - 6, 215)], fill="#1E8449", width=8)
-    img.save(os.path.join(BG_DIR, "ocean.png"))
+def render_background(bg_id, scale=1):
+    """Renders a single background scene by id and returns an RGB PIL Image."""
+    _validate_scale(scale)
 
-    # 5. Town
-    img = Image.new("RGB", (BG_W, BG_H), "#AED6F1")
-    d = ImageDraw.Draw(img)
-    d.rectangle([0, 275, BG_W, 335], fill="#82E0AA")
-    d.rectangle([0, 335, BG_W, BG_H], fill="#566573")
-    for dx in range(20, BG_W, 75):
-        d.rectangle([dx, 374, dx + 42, 382], fill="#F7DC6F")
-    for bx, bw, bh, col in [(60, 110, 150, "#F5B041"), (200, 130, 185, "#EC7063"), (520, 140, 165, "#5DADE2")]:
-        d.rectangle([bx, 285 - bh, bx + bw, 285], fill=col, outline=INK, width=3)
-        for wy in range(285 - bh + 20, 255, 36):
-            for wx in range(bx + 18, bx + bw - 22, 34):
-                d.rectangle([wx, wy, wx + 18, wy + 20], fill="#FEF9E7", outline=INK, width=2)
-    img.save(os.path.join(BG_DIR, "town.png"))
+    if bg_id == "blank":
+        # 1. Blank Page
+        img, d = _new_canvas("RGB", BG_W, BG_H, "#FFFDF7", scale)
+        d.rectangle([6, 6, BG_W - 7, BG_H - 7], outline="#EAECEE", width=3)
+    elif bg_id == "woods":
+        # 2. Woods
+        img, d = _new_canvas("RGB", BG_W, BG_H, "#AED6F1", scale)
+        d.ellipse([60, 35, 130, 105], fill="#F7DC6F")
+        for cx, cy in [(220, 60), (480, 50), (620, 80)]:
+            d.ellipse([cx, cy, cx + 90, cy + 40], fill="#FFFFFF")
+            d.ellipse([cx + 25, cy - 12, cx + 75, cy + 32], fill="#FFFFFF")
+        d.rectangle([0, 260, BG_W, BG_H], fill="#58D68D")
+        d.rectangle([0, 315, BG_W, BG_H], fill="#28B463")
+        for tx in [70, 190, 560, 670]:
+            d.rectangle([tx - 10, 200, tx + 10, 290], fill="#7E5109", outline=INK, width=2)
+            d.ellipse([tx - 42, 130, tx + 42, 215], fill="#1E8449", outline=INK, width=2)
+    elif bg_id == "space":
+        # 3. Space (with properly occluded ring behind planet)
+        img, d = _new_canvas("RGB", BG_W, BG_H, "#17202A", scale)
+        for sx, sy, r in _BG_STARS["space"]:
+            d.ellipse([sx - r, sy - r, sx + r, sy + r], fill="#FEF9E7")
+        d.arc([535, 70, 675, 102], 180, 360, fill="#F7DC6F", width=4)
+        d.ellipse([560, 40, 650, 130], fill="#AF7AC5", outline="#F1C40F", width=3)
+        d.arc([535, 70, 675, 102], 0, 180, fill="#F7DC6F", width=4)
+        d.chord([-60, 310, BG_W + 60, 540], 180, 360, fill="#5D6D7E", outline="#85929E", width=3)
+        for cx, cy, cr in [(160, 365, 24), (390, 350, 32), (590, 372, 20)]:
+            d.ellipse([cx - cr, cy - cr // 2, cx + cr, cy + cr // 2], fill="#34495E", outline="#85929E", width=2)
+    elif bg_id == "ocean":
+        # 4. Ocean
+        img, d = _new_canvas("RGB", BG_W, BG_H, "#85C1E9", scale)
+        d.rectangle([0, 95, BG_W, BG_H], fill="#2E86C1")
+        for wx in range(0, BG_W, 50):
+            d.arc([wx, 82, wx + 50, 108], 180, 360, fill="#D6EAF8", width=3)
+        d.rectangle([0, 355, BG_W, BG_H], fill="#F5CBA7")
+        for kx in [80, 110, 640, 675]:
+            d.line([(kx, 360), (kx - 8, 310), (kx + 8, 260), (kx - 6, 215)], fill="#1E8449", width=8)
+    elif bg_id == "town":
+        # 5. Town
+        img, d = _new_canvas("RGB", BG_W, BG_H, "#AED6F1", scale)
+        d.rectangle([0, 275, BG_W, 335], fill="#82E0AA")
+        d.rectangle([0, 335, BG_W, BG_H], fill="#566573")
+        for dx in range(20, BG_W, 75):
+            d.rectangle([dx, 374, dx + 42, 382], fill="#F7DC6F")
+        for bx, bw, bh, col in [(60, 110, 150, "#F5B041"), (200, 130, 185, "#EC7063"), (520, 140, 165, "#5DADE2")]:
+            d.rectangle([bx, 285 - bh, bx + bw, 285], fill=col, outline=INK, width=3)
+            for wy in range(285 - bh + 20, 255, 36):
+                for wx in range(bx + 18, bx + bw - 22, 34):
+                    d.rectangle([wx, wy, wx + 18, wy + 20], fill="#FEF9E7", outline=INK, width=2)
+    elif bg_id == "castle":
+        # 6. Castle
+        img, d = _new_canvas("RGB", BG_W, BG_H, "#AED6F1", scale)
+        d.rectangle([0, 290, BG_W, BG_H], fill="#58D68D")
+        # Central wall & battlements bounded cleanly between the two side towers (x=265..500)
+        d.rectangle([230, 155, 520, 295], fill="#BDC3C7", outline=INK, width=3)
+        for cx in range(272, 485, 32):
+            d.rectangle([cx, 138, cx + 18, 156], fill="#BDC3C7", outline=INK, width=2)
+        # Left & right flanking towers drawn in front
+        for tx in [210, 500]:
+            d.rectangle([tx, 115, tx + 55, 295], fill="#AEB6BF", outline=INK, width=3)
+            d.polygon([(tx - 6, 115), (tx + 27, 68), (tx + 61, 115)], fill="#C0392B", outline=INK)
+        d.chord([335, 210, 415, 375], 180, 360, fill="#6E2C00", outline=INK, width=3)
+    elif bg_id == "home":
+        # 7. Home (Indoor)
+        img, d = _new_canvas("RGB", BG_W, BG_H, "#FCF3CF", scale)
+        d.rectangle([0, int(BG_H * 0.56), BG_W, int(BG_H * 0.68)], fill="#F5CBA7", outline="#D5A072", width=2)
+        d.rectangle([0, int(BG_H * 0.68), BG_W, BG_H], fill="#BA7A45", outline=INK, width=2)
+        for fy in range(int(BG_H * 0.74), BG_H, 26):
+            d.line([(0, fy), (BG_W, fy)], fill="#9C6130", width=2)
+        wx1, wy1, wx2, wy2 = 85, 55, 245, 195
+        d.rectangle([wx1, wy1, wx2, wy2], fill="#85C1E9", outline="#7E5109", width=6)
+        d.ellipse([wx1 + 18, wy1 + 16, wx1 + 52, wy1 + 50], fill="#F7DC6F")
+        d.rectangle([wx1, wy2 - 36, wx2, wy2], fill="#58D68D")
+        d.line([((wx1 + wx2) // 2, wy1), ((wx1 + wx2) // 2, wy2)], fill="#7E5109", width=5)
+        d.line([(wx1, (wy1 + wy2) // 2), (wx2, (wy1 + wy2) // 2)], fill="#7E5109", width=5)
+        d.rectangle([500, 68, 635, 165], fill="#FFFFFF", outline="#7E5109", width=5)
+        d.polygon([(518, 152), (558, 98), (595, 152)], fill="#52BE80")
+        d.polygon([(555, 152), (590, 108), (620, 152)], fill="#27AE60")
+        d.ellipse([180, int(BG_H * 0.73), BG_W - 180, int(BG_H * 0.95)], fill="#E74C3C", outline="#F1C40F", width=5)
+        d.ellipse([215, int(BG_H * 0.76), BG_W - 215, int(BG_H * 0.92)], fill="#3498DB", outline="#FFFDF7", width=3)
+    elif bg_id == "blank_night":
+        # 8. Night Sky (Blank theme alternate)
+        img, d = _new_canvas("RGB", BG_W, BG_H, "#1B2631", scale)
+        for sx, sy, r in _BG_STARS["blank_night"]:
+            d.ellipse([sx - r, sy - r, sx + r, sy + r], fill="#FEF9E7")
+        d.ellipse([580, 45, 655, 120], fill="#F7DC6F")
+        d.ellipse([602, 40, 672, 112], fill="#1B2631")
+        d.rectangle([0, 310, BG_W, BG_H], fill="#145A32")
+    elif bg_id == "woods_cabin":
+        # 9. Inside Cabin (Woods theme interior)
+        img, d = _new_canvas("RGB", BG_W, BG_H, "#A04000", scale)
+        for ly in range(0, 290, 32):
+            d.rectangle([0, ly, BG_W, ly + 30], fill="#873600", outline="#5D2906", width=3)
+        d.rectangle([0, 290, BG_W, BG_H], fill="#6E2C00", outline=INK, width=2)
+        d.rectangle([90, 65, 240, 195], fill="#AED6F1", outline="#5D2906", width=6)
+        d.polygon([(115, 190), (150, 110), (185, 190)], fill="#1E8449")
+        d.line([(165, 65), (165, 195)], fill="#5D2906", width=5)
+        d.line([(90, 130), (240, 130)], fill="#5D2906", width=5)
+        # Stone fireplace on right
+        d.rectangle([490, 120, 660, 290], fill="#7F8C8D", outline=INK, width=4)
+        d.chord([530, 185, 620, 360], 180, 360, fill="#1C2833")
+        d.polygon([(575, 225), (595, 285), (555, 285)], fill="#E67E22")
+    elif bg_id == "space_ship":
+        # 10. Inside Spaceship (detailed deck, bulkheads, radar screens, pilot chairs & viewscreen)
+        img, d = _new_canvas("RGB", BG_W, BG_H, "#34495E", scale)
+        # Angled metallic hull bulkheads & ceiling ribs
+        d.polygon([(0, 0), (BG_W, 0), (BG_W - 60, 46), (60, 46)], fill="#1F2D3D", outline=INK)
+        d.polygon([(0, 0), (85, 46), (85, 295), (0, 340)], fill="#2C3E50", outline=INK)
+        d.polygon([(BG_W, 0), (BG_W - 85, 46), (BG_W - 85, 295), (BG_W, 340)], fill="#2C3E50", outline=INK)
+        for rx in (190, 560):
+            d.line([(rx, 0), (rx, 295)], fill="#1F2D3D", width=6)
 
-    # 6. Castle
-    img = Image.new("RGB", (BG_W, BG_H), "#AED6F1")
-    d = ImageDraw.Draw(img)
-    d.rectangle([0, 290, BG_W, BG_H], fill="#58D68D")
-    # Central wall & battlements bounded cleanly between the two side towers (x=265..500)
-    d.rectangle([230, 155, 520, 295], fill="#BDC3C7", outline=INK, width=3)
-    for cx in range(272, 485, 32):
-        d.rectangle([cx, 138, cx + 18, 156], fill="#BDC3C7", outline=INK, width=2)
-    # Left & right flanking towers drawn in front
-    for tx in [210, 500]:
-        d.rectangle([tx, 115, tx + 55, 295], fill="#AEB6BF", outline=INK, width=3)
-        d.polygon([(tx - 6, 115), (tx + 27, 68), (tx + 61, 115)], fill="#C0392B", outline=INK)
-    d.chord([335, 210, 415, 375], 180, 360, fill="#6E2C00", outline=INK, width=3)
-    img.save(os.path.join(BG_DIR, "castle.png"))
+        # Compact upper viewscreen (leaves plenty of wall space for ship consoles)
+        d.rounded_rectangle([205, 36, BG_W - 205, 152], radius=18, fill="#0B132B", outline="#BDC3C7", width=6)
+        for sx, sy in _BG_STARS["space_ship"]:
+            d.ellipse([sx, sy, sx + 2, sy + 2], fill="#FFFFFF")
+        #d.ellipse([465, 62, 512, 109], fill="#E67E22")
 
-    # 7. Home (Indoor)
-    img = Image.new("RGB", (BG_W, BG_H), "#FCF3CF")
-    d = ImageDraw.Draw(img)
-    d.rectangle([0, int(BG_H * 0.56), BG_W, int(BG_H * 0.68)], fill="#F5CBA7", outline="#D5A072", width=2)
-    d.rectangle([0, int(BG_H * 0.68), BG_W, BG_H], fill="#BA7A45", outline=INK, width=2)
-    for fy in range(int(BG_H * 0.74), BG_H, 26):
-        d.line([(0, fy), (BG_W, fy)], fill="#9C6130", width=2)
-    wx1, wy1, wx2, wy2 = 85, 55, 245, 195
-    d.rectangle([wx1, wy1, wx2, wy2], fill="#85C1E9", outline="#7E5109", width=6)
-    d.ellipse([wx1 + 18, wy1 + 16, wx1 + 52, wy1 + 50], fill="#F7DC6F")
-    d.rectangle([wx1, wy2 - 36, wx2, wy2], fill="#58D68D")
-    d.line([((wx1 + wx2) // 2, wy1), ((wx1 + wx2) // 2, wy2)], fill="#7E5109", width=5)
-    d.line([(wx1, (wy1 + wy2) // 2), (wx2, (wy1 + wy2) // 2)], fill="#7E5109", width=5)
-    d.rectangle([500, 68, 635, 165], fill="#FFFFFF", outline="#7E5109", width=5)
-    d.polygon([(518, 152), (558, 98), (595, 152)], fill="#52BE80")
-    d.polygon([(555, 152), (590, 108), (620, 152)], fill="#27AE60")
-    d.ellipse([180, int(BG_H * 0.73), BG_W - 180, int(BG_H * 0.95)], fill="#E74C3C", outline="#F1C40F", width=5)
-    d.ellipse([215, int(BG_H * 0.76), BG_W - 215, int(BG_H * 0.92)], fill="#3498DB", outline="#FFFDF7", width=3)
-    img.save(os.path.join(BG_DIR, "home.png"))
-    # 8. Night Sky (Blank theme alternate)
-    img = Image.new("RGB", (BG_W, BG_H), "#1B2631")
-    d = ImageDraw.Draw(img)
-    # Inside # 8. Night Sky:
-    for _ in range(40):
-        sx, sy = rng.randint(16, BG_W - 16), rng.randint(16, 275)
-        r = rng.choice([3, 4])
-        d.ellipse([sx - r, sy - r, sx + r, sy + r], fill="#FEF9E7")
-    d.ellipse([580, 45, 655, 120], fill="#F7DC6F")
-    d.ellipse([602, 40, 672, 112], fill="#1B2631")
-    d.rectangle([0, 310, BG_W, BG_H], fill="#145A32")
-    img.save(os.path.join(BG_DIR, "blank_night.png"))
+        # Left & right wall computer monitors (radar + ship status bars)
+        d.rounded_rectangle([102, 82, 182, 168], radius=8, fill="#117A65", outline="#BDC3C7", width=4)
+        d.ellipse([120, 102, 164, 146], outline="#58D68D", width=2)
+        d.line([(142, 124), (158, 110)], fill="#A3E4D7", width=2)
 
-    # 9. Inside Cabin (Woods theme interior)
-    img = Image.new("RGB", (BG_W, BG_H), "#A04000")
-    d = ImageDraw.Draw(img)
-    for ly in range(0, 290, 32):
-        d.rectangle([0, ly, BG_W, ly + 30], fill="#873600", outline="#5D2906", width=3)
-    d.rectangle([0, 290, BG_W, BG_H], fill="#6E2C00", outline=INK, width=2)
-    d.rectangle([90, 65, 240, 195], fill="#AED6F1", outline="#5D2906", width=6)
-    d.polygon([(115, 190), (150, 110), (185, 190)], fill="#1E8449")
-    d.line([(165, 65), (165, 195)], fill="#5D2906", width=5)
-    d.line([(90, 130), (240, 130)], fill="#5D2906", width=5)
-    # Stone fireplace on right
-    d.rectangle([490, 120, 660, 290], fill="#7F8C8D", outline=INK, width=4)
-    d.chord([530, 185, 620, 360], 180, 360, fill="#1C2833")
-    d.polygon([(575, 225), (595, 285), (555, 285)], fill="#E67E22")
-    img.save(os.path.join(BG_DIR, "woods_cabin.png"))
+        d.rounded_rectangle([BG_W - 182, 82, BG_W - 102, 168], radius=8, fill="#1B4F72", outline="#BDC3C7", width=4)
+        for bi, bcol in enumerate(["#2ECC71", "#F1C40F", "#3498DB", "#E74C3C"]):
+            by = 98 + bi * 15
+            d.rectangle([BG_W - 168, by, BG_W - 118 - bi * 8, by + 8], fill=bcol)
 
-    # 10. Inside Spaceship (detailed deck, bulkheads, radar screens, pilot chairs & viewscreen)
-    img = Image.new("RGB", (BG_W, BG_H), "#34495E")
-    d = ImageDraw.Draw(img)
-    # Angled metallic hull bulkheads & ceiling ribs
-    d.polygon([(0, 0), (BG_W, 0), (BG_W - 60, 46), (60, 46)], fill="#1F2D3D", outline=INK)
-    d.polygon([(0, 0), (85, 46), (85, 295), (0, 340)], fill="#2C3E50", outline=INK)
-    d.polygon([(BG_W, 0), (BG_W - 85, 46), (BG_W - 85, 295), (BG_W, 340)], fill="#2C3E50", outline=INK)
-    for rx in (190, 560):
-        d.line([(rx, 0), (rx, 295)], fill="#1F2D3D", width=6)
+        # Hatch door on far left wall
+        d.rounded_rectangle([18, 125, 72, 275], radius=10, fill="#566573", outline=INK, width=3)
+        d.ellipse([36, 188, 54, 206], outline="#F1C40F", width=3)
 
-    # Compact upper viewscreen (leaves plenty of wall space for ship consoles)
-    d.rounded_rectangle([205, 36, BG_W - 205, 152], radius=18, fill="#0B132B", outline="#BDC3C7", width=6)
-    for _ in range(30):
-        sx, sy = rng.randint(220, BG_W - 220), rng.randint(48, 140)
-        d.ellipse([sx, sy, sx + 2, sy + 2], fill="#FFFFFF")
-    #d.ellipse([465, 62, 512, 109], fill="#E67E22")
+        # Metal deck floor with hazard stripes
+        d.rectangle([0, 295, BG_W, BG_H], fill="#5D6D7E", outline=INK, width=2)
+        for gx in range(40, BG_W, 95):
+            d.line([(gx, 295), (gx - 35, BG_H)], fill="#34495E", width=3)
+        d.rectangle([0, 295, BG_W, 307], fill="#F1C40F", outline=INK, width=1)
+        for hx in range(0, BG_W, 36):
+            d.polygon([(hx, 295), (hx + 18, 295), (hx + 8, 307), (hx - 10, 307)], fill=INK)
 
-    # Left & right wall computer monitors (radar + ship status bars)
-    d.rounded_rectangle([102, 82, 182, 168], radius=8, fill="#117A65", outline="#BDC3C7", width=4)
-    d.ellipse([120, 102, 164, 146], outline="#58D68D", width=2)
-    d.line([(142, 124), (158, 110)], fill="#A3E4D7", width=2)
+        # Central wrap-around pilot console + two swivel chairs
+        d.polygon([(145, 295), (BG_W - 145, 295), (BG_W - 185, 222), (185, 222)], fill="#85929E", outline=INK)
+        d.polygon([(195, 222), (BG_W - 195, 222), (BG_W - 210, 185), (210, 185)], fill="#2C3E50", outline="#BDC3C7")
+        for bx, col in [(225, "#E74C3C"), (265, "#2ECC71"), (305, "#F1C40F"), (425, "#3498DB"), (465, "#E74C3C"), (505, "#2ECC71")]:
+            d.ellipse([bx, 240, bx + 22, 256], fill=col, outline=INK, width=2)
+        # Pilot steering yoke
+        d.line([(375, 222), (375, 198)], fill="#BDC3C7", width=5)
+        d.arc([350, 186, 400, 210], 0, 180, fill=INK, width=5)
+    elif bg_id == "ocean_beach":
+        # 11. Sandy Beach (Ocean theme shore)
+        img, d = _new_canvas("RGB", BG_W, BG_H, "#85C1E9", scale)
+        d.ellipse([590, 35, 665, 110], fill="#F7DC6F")
+        d.rectangle([0, 195, BG_W, 285], fill="#2E86C1")
+        for wx in range(0, BG_W, 55):
+            d.arc([wx, 272, wx + 55, 296], 0, 180, fill="#FFFFFF", width=4)
+        d.rectangle([0, 285, BG_W, BG_H], fill="#F9E79F")
+    elif bg_id == "town_shop":
+        # 12. Inside a Shop (Town theme interior)
+        img, d = _new_canvas("RGB", BG_W, BG_H, "#FEF9E7", scale)
+        # Display window & shelves
+        d.rectangle([55, 45, 275, 205], fill="#D6EAF8", outline="#BA7A45", width=6)
+        for sy in [85, 145, 205]:
+            d.rectangle([330, sy, 685, sy + 12], fill="#BA7A45", outline=INK, width=2)
+            for ix, col in enumerate(["#E74C3C", "#F1C40F", "#2ECC71", "#9B59B6", "#3498DB"]):
+                d.rounded_rectangle([350 + ix * 64, sy - 26, 392 + ix * 64, sy], radius=6, fill=col, outline=INK, width=2)
+        # Wood floor & shop counter
+        d.rectangle([0, 300, BG_W, BG_H], fill="#D59B6A", outline=INK, width=2)
+        d.rectangle([140, 245, 460, 325], fill="#E67E22", outline=INK, width=3)
+        d.rectangle([130, 235, 470, 248], fill="#F5CBA7", outline=INK, width=2)
+    elif bg_id == "castle_hall":
+        # 13. Castle Throne Room (Castle theme interior)
+        img, d = _new_canvas("RGB", BG_W, BG_H, "#D7DBDD", scale)
+        for sx in range(0, BG_W, 75):
+            d.line([(sx, 0), (sx, 300)], fill="#AEB6BF", width=2)
+        for sy in range(0, 300, 45):
+            d.line([(0, sy), (BG_W, sy)], fill="#AEB6BF", width=2)
+        # Tall arched stained-glass windows
+        for wx in [140, 530]:
+            d.chord([wx, 45, wx + 80, 140], 180, 360, fill="#85C1E9", outline=INK, width=3)
+            d.rectangle([wx, 92, wx + 80, 210], fill="#85C1E9", outline=INK, width=3)
+        # Stone floor & royal red carpet
+        d.rectangle([0, 300, BG_W, BG_H], fill="#95A5A6", outline=INK, width=2)
+        d.polygon([(310, 300), (440, 300), (490, BG_H), (260, BG_H)], fill="#C0392B", outline="#F1C40F")
+    elif bg_id == "home_yard":
+        # 14. Sunny Backyard (Home theme exterior)
+        img, d = _new_canvas("RGB", BG_W, BG_H, "#AED6F1", scale)
+        d.ellipse([60, 35, 130, 105], fill="#F7DC6F")
+        d.rectangle([0, 265, BG_W, BG_H], fill="#58D68D")
+        # Wooden backyard fence across middle
+        d.rectangle([0, 215, BG_W, 225], fill="#BA7A45", outline=INK, width=2)
+        d.rectangle([0, 250, BG_W, 260], fill="#BA7A45", outline=INK, width=2)
+        for fx in range(8, BG_W, 38):
+            d.rectangle([fx, 185, fx + 26, 275], fill="#D59B6A", outline=INK, width=2)
+    elif bg_id == "town_park":
+        # 15. Park / Playground (Town theme outdoor)
+        img, d = _new_canvas("RGB", BG_W, BG_H, "#AED6F1", scale)
+        d.ellipse([60, 32, 126, 98], fill="#F7DC6F")
+        for cx, cy in [(230, 52), (510, 46)]:
+            d.ellipse([cx, cy, cx + 88, cy + 36], fill="#FFFFFF")
+            d.ellipse([cx + 22, cy - 12, cx + 70, cy + 28], fill="#FFFFFF")
+        # Rolling green lawn & winding walking path
+        d.rectangle([0, 245, BG_W, BG_H], fill="#58D68D")
+        d.polygon([(0, 355), (260, 325), (520, 345), (BG_W, 315), (BG_W, 375), (490, 405), (220, 385), (0, 412)], fill="#F5CBA7")
+        # Shade trees in background
+        for tx in (85, 665):
+            d.rectangle([tx - 9, 185, tx + 9, 260], fill="#7E5109", outline=INK, width=2)
+            d.ellipse([tx - 40, 120, tx + 40, 198], fill="#27AE60", outline=INK, width=2)
+        # Swing set on left
+        d.line([(165, 270), (205, 145), (245, 270)], fill="#E74C3C", width=5)
+        d.line([(205, 145), (325, 145)], fill="#E74C3C", width=6)
+        d.line([(285, 270), (325, 145), (365, 270)], fill="#E74C3C", width=5)
+        for sx in (242, 292):
+            d.line([(sx, 145), (sx, 232)], fill="#566573", width=2)
+            d.rectangle([sx - 12, 230, sx + 12, 236], fill="#F1C40F", outline=INK, width=2)
+        # Slide & climbing tower on right
+        d.rectangle([455, 175, 515, 270], fill="#F39C12", outline=INK, width=3)
+        d.polygon([(448, 175), (485, 138), (522, 175)], fill="#C0392B", outline=INK)
+        d.polygon([(515, 195), (610, 268), (592, 274), (515, 212)], fill="#3498DB", outline=INK)
+    else:
+        raise ValueError(f"Unknown background id: {bg_id!r}")
 
-    d.rounded_rectangle([BG_W - 182, 82, BG_W - 102, 168], radius=8, fill="#1B4F72", outline="#BDC3C7", width=4)
-    for bi, bcol in enumerate(["#2ECC71", "#F1C40F", "#3498DB", "#E74C3C"]):
-        by = 98 + bi * 15
-        d.rectangle([BG_W - 168, by, BG_W - 118 - bi * 8, by + 8], fill=bcol)
+    return img
 
-    # Hatch door on far left wall
-    d.rounded_rectangle([18, 125, 72, 275], radius=10, fill="#566573", outline=INK, width=3)
-    d.ellipse([36, 188, 54, 206], outline="#F1C40F", width=3)
 
-    # Metal deck floor with hazard stripes
-    d.rectangle([0, 295, BG_W, BG_H], fill="#5D6D7E", outline=INK, width=2)
-    for gx in range(40, BG_W, 95):
-        d.line([(gx, 295), (gx - 35, BG_H)], fill="#34495E", width=3)
-    d.rectangle([0, 295, BG_W, 307], fill="#F1C40F", outline=INK, width=1)
-    for hx in range(0, BG_W, 36):
-        d.polygon([(hx, 295), (hx + 18, 295), (hx + 8, 307), (hx - 10, 307)], fill=INK)
+def draw_background(bg_id, out_path, scale=1):
+    """Renders a single background scene and saves it to out_path."""
+    parent = os.path.dirname(out_path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    img = render_background(bg_id, scale=scale)
+    img.save(out_path)
+    return img
 
-    # Central wrap-around pilot console + two swivel chairs
-    d.polygon([(145, 295), (BG_W - 145, 295), (BG_W - 185, 222), (185, 222)], fill="#85929E", outline=INK)
-    d.polygon([(195, 222), (BG_W - 195, 222), (BG_W - 210, 185), (210, 185)], fill="#2C3E50", outline="#BDC3C7")
-    for bx, col in [(225, "#E74C3C"), (265, "#2ECC71"), (305, "#F1C40F"), (425, "#3498DB"), (465, "#E74C3C"), (505, "#2ECC71")]:
-        d.ellipse([bx, 240, bx + 22, 256], fill=col, outline=INK, width=2)
-    # Pilot steering yoke
-    d.line([(375, 222), (375, 198)], fill="#BDC3C7", width=5)
-    d.arc([350, 186, 400, 210], 0, 180, fill=INK, width=5)
-    img.save(os.path.join(BG_DIR, "space_ship.png"))
 
-    # 11. Sandy Beach (Ocean theme shore)
-    img = Image.new("RGB", (BG_W, BG_H), "#85C1E9")
-    d = ImageDraw.Draw(img)
-    d.ellipse([590, 35, 665, 110], fill="#F7DC6F")
-    d.rectangle([0, 195, BG_W, 285], fill="#2E86C1")
-    for wx in range(0, BG_W, 55):
-        d.arc([wx, 272, wx + 55, 296], 0, 180, fill="#FFFFFF", width=4)
-    d.rectangle([0, 285, BG_W, BG_H], fill="#F9E79F")
-    img.save(os.path.join(BG_DIR, "ocean_beach.png"))
-
-    # 12. Inside a Shop (Town theme interior)
-    img = Image.new("RGB", (BG_W, BG_H), "#FEF9E7")
-    d = ImageDraw.Draw(img)
-    # Display window & shelves
-    d.rectangle([55, 45, 275, 205], fill="#D6EAF8", outline="#BA7A45", width=6)
-    for sy in [85, 145, 205]:
-        d.rectangle([330, sy, 685, sy + 12], fill="#BA7A45", outline=INK, width=2)
-        for ix, col in enumerate(["#E74C3C", "#F1C40F", "#2ECC71", "#9B59B6", "#3498DB"]):
-            d.rounded_rectangle([350 + ix * 64, sy - 26, 392 + ix * 64, sy], radius=6, fill=col, outline=INK, width=2)
-    # Wood floor & shop counter
-    d.rectangle([0, 300, BG_W, BG_H], fill="#D59B6A", outline=INK, width=2)
-    d.rectangle([140, 245, 460, 325], fill="#E67E22", outline=INK, width=3)
-    d.rectangle([130, 235, 470, 248], fill="#F5CBA7", outline=INK, width=2)
-    img.save(os.path.join(BG_DIR, "town_shop.png"))
-
-    # 13. Castle Throne Room (Castle theme interior)
-    img = Image.new("RGB", (BG_W, BG_H), "#D7DBDD")
-    d = ImageDraw.Draw(img)
-    for sx in range(0, BG_W, 75):
-        d.line([(sx, 0), (sx, 300)], fill="#AEB6BF", width=2)
-    for sy in range(0, 300, 45):
-        d.line([(0, sy), (BG_W, sy)], fill="#AEB6BF", width=2)
-    # Tall arched stained-glass windows
-    for wx in [140, 530]:
-        d.chord([wx, 45, wx + 80, 140], 180, 360, fill="#85C1E9", outline=INK, width=3)
-        d.rectangle([wx, 92, wx + 80, 210], fill="#85C1E9", outline=INK, width=3)
-    # Stone floor & royal red carpet
-    d.rectangle([0, 300, BG_W, BG_H], fill="#95A5A6", outline=INK, width=2)
-    d.polygon([(310, 300), (440, 300), (490, BG_H), (260, BG_H)], fill="#C0392B", outline="#F1C40F")
-    img.save(os.path.join(BG_DIR, "castle_hall.png"))
-
-    # 14. Sunny Backyard (Home theme exterior)
-    img = Image.new("RGB", (BG_W, BG_H), "#AED6F1")
-    d = ImageDraw.Draw(img)
-    d.ellipse([60, 35, 130, 105], fill="#F7DC6F")
-    d.rectangle([0, 265, BG_W, BG_H], fill="#58D68D")
-    # Wooden backyard fence across middle
-    d.rectangle([0, 215, BG_W, 225], fill="#BA7A45", outline=INK, width=2)
-    d.rectangle([0, 250, BG_W, 260], fill="#BA7A45", outline=INK, width=2)
-    for fx in range(8, BG_W, 38):
-        d.rectangle([fx, 185, fx + 26, 275], fill="#D59B6A", outline=INK, width=2)
-    img.save(os.path.join(BG_DIR, "home_yard.png"))
-
-    # 15. Park / Playground (Town theme outdoor)
-    img = Image.new("RGB", (BG_W, BG_H), "#AED6F1")
-    d = ImageDraw.Draw(img)
-    d.ellipse([60, 32, 126, 98], fill="#F7DC6F")
-    for cx, cy in [(230, 52), (510, 46)]:
-        d.ellipse([cx, cy, cx + 88, cy + 36], fill="#FFFFFF")
-        d.ellipse([cx + 22, cy - 12, cx + 70, cy + 28], fill="#FFFFFF")
-    # Rolling green lawn & winding walking path
-    d.rectangle([0, 245, BG_W, BG_H], fill="#58D68D")
-    d.polygon([(0, 355), (260, 325), (520, 345), (BG_W, 315), (BG_W, 375), (490, 405), (220, 385), (0, 412)], fill="#F5CBA7")
-    # Shade trees in background
-    for tx in (85, 665):
-        d.rectangle([tx - 9, 185, tx + 9, 260], fill="#7E5109", outline=INK, width=2)
-        d.ellipse([tx - 40, 120, tx + 40, 198], fill="#27AE60", outline=INK, width=2)
-    # Swing set on left
-    d.line([(165, 270), (205, 145), (245, 270)], fill="#E74C3C", width=5)
-    d.line([(205, 145), (325, 145)], fill="#E74C3C", width=6)
-    d.line([(285, 270), (325, 145), (365, 270)], fill="#E74C3C", width=5)
-    for sx in (242, 292):
-        d.line([(sx, 145), (sx, 232)], fill="#566573", width=2)
-        d.rectangle([sx - 12, 230, sx + 12, 236], fill="#F1C40F", outline=INK, width=2)
-    # Slide & climbing tower on right
-    d.rectangle([455, 175, 515, 270], fill="#F39C12", outline=INK, width=3)
-    d.polygon([(448, 175), (485, 138), (522, 175)], fill="#C0392B", outline=INK)
-    d.polygon([(515, 195), (610, 268), (592, 274), (515, 212)], fill="#3498DB", outline=INK)
-    img.save(os.path.join(BG_DIR, "town_park.png"))
+def draw_backgrounds(out_dir=None, scale=1):
+    """Renders all background scenes into out_dir (defaults to BG_DIR)."""
+    _validate_scale(scale)
+    target_dir = BG_DIR if out_dir is None else out_dir
+    os.makedirs(target_dir, exist_ok=True)
+    paths = []
+    for bg_id in BACKGROUND_IDS:
+        out_path = os.path.join(target_dir, f"{bg_id}.png")
+        draw_background(bg_id, out_path, scale=scale)
+        paths.append(out_path)
+    return paths
 
 
 
@@ -349,9 +477,9 @@ def _draw_person(d, shirt, pants="#2C3E50", hair="#5D4037", hat=None, scale_y=1.
         d.ellipse([cx - 3, top_y - 6, cx + 3, top_y], fill="#FFFFFF")
 
 
-def draw_prop(pid, out_path):
-    img = Image.new("RGBA", (PROP_SIZE, PROP_SIZE), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
+def render_prop(pid, scale=1):
+    """Renders a single transparent sticker by id and returns an RGBA PIL Image."""
+    img, d = _new_canvas("RGBA", PROP_SIZE, PROP_SIZE, (0, 0, 0, 0), scale)
 
     # ================= 1. BLANK / UNIVERSAL (21) =================
     if pid == "sun":
@@ -2334,12 +2462,21 @@ def draw_prop(pid, out_path):
         d.rounded_rectangle([18, 18, 78, 78], radius=14, fill="#F7DC6F", outline=INK, width=3)
 
 
+    return img
+
+
+def draw_prop(pid, out_path, scale=1):
+    """Renders a single transparent sticker and saves it to out_path."""
+    parent = os.path.dirname(out_path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    img = render_prop(pid, scale=scale)
     img.save(out_path)
+    return img
 
 
-def build_all():
-    os.makedirs(PROPS_DIR, exist_ok=True)
-    draw_backgrounds()
+def get_manifest():
+    """Returns a fresh manifest dict describing themes, sticker tabs, and scenes."""
 
     # Every category has 21 items (= 3 pages of 7 stickers in Advanced Mode).
     # The first 8 items of each scene theme have adv=False so Simple Mode shows 8 stickers.
@@ -2638,18 +2775,39 @@ def build_all():
         "scenes": scenes,
         "themes": themes,
     }
+    return manifest
 
-    with open(MANIFEST_PATH, "w", encoding="utf-8") as f:
+
+def build_all(assets_dir=None, scale=1):
+    """Builds all backgrounds, stickers, and manifest.json at the given scale."""
+    _validate_scale(scale)
+    if assets_dir is None:
+        out_assets_dir = ASSETS_DIR
+        out_bg_dir = BG_DIR
+        out_props_dir = PROPS_DIR
+        out_manifest_path = MANIFEST_PATH
+    else:
+        out_assets_dir = assets_dir
+        out_bg_dir = os.path.join(assets_dir, "backgrounds")
+        out_props_dir = os.path.join(assets_dir, "props")
+        out_manifest_path = os.path.join(assets_dir, "manifest.json")
+
+    os.makedirs(out_props_dir, exist_ok=True)
+    draw_backgrounds(out_dir=out_bg_dir, scale=scale)
+
+    manifest = get_manifest()
+    with open(out_manifest_path, "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2)
 
     count = 0
-    for info in themes.values():
+    for info in manifest["themes"].values():
         for entry in info["props"]:
             pid = entry[0]
-            draw_prop(pid, os.path.join(PROPS_DIR, f"{pid}.png"))
+            draw_prop(pid, os.path.join(out_props_dir, f"{pid}.png"), scale=scale)
             count += 1
 
-    print(f"Generated {len(theme_order)} themes and {count} stickers in {ASSETS_DIR}/")
+    print(f"Generated {len(manifest['theme_order'])} themes and {count} stickers in {out_assets_dir}/")
+    return manifest
 
 
 if __name__ == "__main__":

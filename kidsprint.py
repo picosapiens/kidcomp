@@ -35,6 +35,25 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ASSETS_DIR = os.path.join(BASE_DIR, "story_assets")
 PROPS_DIR = os.path.join(ASSETS_DIR, "props")
 SOUND_DIR = os.path.join(BASE_DIR, "sounds_print")
+
+_PROP_RENDERERS = {}
+try:
+    import build_story_assets as _story_assets
+    for _info in _story_assets.get_manifest().get("themes", {}).values():
+        for _entry in _info.get("props", []):
+            _PROP_RENDERERS[_entry[0]] = (_story_assets.render_prop, _story_assets.PROP_SIZE)
+except Exception:
+    pass
+
+try:
+    import build_expansion_pack as _exp_assets
+    if hasattr(_exp_assets, "render_prop"):
+        for _info in _exp_assets.get_manifest().get("themes", {}).values():
+            for _entry in _info.get("props", []):
+                _PROP_RENDERERS[_entry[0]] = (_exp_assets.render_prop, getattr(_exp_assets, "PROP_SIZE", 96))
+except Exception:
+    pass
+
 PROJECTS_DIR = os.path.join(BASE_DIR, "print_projects")
 EXPORT_DIR = os.path.join(BASE_DIR, "print_exports")
 SESSION_FILE = os.path.join(PROJECTS_DIR, "session.json")
@@ -178,7 +197,7 @@ def is_person_prop(prop_id):
     return prop_id.startswith("ppl_") or prop_id in PEOPLE_IDS
 
 
-def recolor_sticker_image(rgba_img, prop_id, color_idx):
+def recolor_sticker_image(rgba_img, prop_id, color_idx, sample_img=None):
     if prop_id.startswith("paint::"):
         return rgba_img
     color_idx = int(color_idx) % 5
@@ -204,8 +223,10 @@ def recolor_sticker_image(rgba_img, prop_id, color_idx):
     if color_idx == 0:
         return rgba_img
 
+    # Scan small 96x96 reference image for dominant color when provided
+    scan_src = sample_img if sample_img is not None else rgba_img
     counts = {}
-    for r, g, b, a in rgba_img.getdata():
+    for r, g, b, a in scan_src.getdata():
         if a > 200 and (r, g, b) not in PROTECTED_RGBS:
             counts[(r, g, b)] = counts.get((r, g, b), 0) + 1
     if not counts:
@@ -223,18 +244,27 @@ def recolor_sticker_image(rgba_img, prop_id, color_idx):
     out = rgba_img.copy()
     px = out.load()
     w, h = out.size
+    rgb_map = {}
     for y in range(h):
         for x in range(w):
             r, g, b, a = px[x, y]
             if a == 0 or (r, g, b) in PROTECTED_RGBS:
                 continue
-            ph, ps, pv = colorsys.rgb_to_hsv(r / 255.0, g / 255.0, b / 255.0)
-            hue_diff = min(abs(ph - src_h), 1.0 - abs(ph - src_h))
-            if ps > 0.18 and hue_diff <= 0.09:
-                ratio = pv / max(0.01, src_v)
-                new_v = max(0.15, min(1.0, 0.88 * ratio))
-                nr, ng, nb = colorsys.hsv_to_rgb(dst_h, dst_s, new_v)
-                px[x, y] = (int(nr * 255), int(ng * 255), int(nb * 255), a)
+            key = (r, g, b)
+            mapped = rgb_map.get(key)
+            if mapped is None:
+                ph, ps, pv = colorsys.rgb_to_hsv(r / 255.0, g / 255.0, b / 255.0)
+                hue_diff = min(abs(ph - src_h), 1.0 - abs(ph - src_h))
+                if ps > 0.18 and hue_diff <= 0.09:
+                    ratio = pv / max(0.01, src_v)
+                    new_v = max(0.15, min(1.0, 0.88 * ratio))
+                    nr, ng, nb = colorsys.hsv_to_rgb(dst_h, dst_s, new_v)
+                    mapped = (int(nr * 255), int(ng * 255), int(nb * 255))
+                else:
+                    mapped = key
+                rgb_map[key] = mapped
+            if mapped != key:
+                px[x, y] = (mapped[0], mapped[1], mapped[2], a)
     return out
 
 
@@ -824,7 +854,6 @@ class KidsPrintShopApp:
             img = img.resize((max(24, int(sw * ratio)), max(24, int(sh * ratio))), Image.Resampling.LANCZOS)
         return img
 
-    def _discover_stickers(self):
         prop_meta, ordered_cats = self._load_story_writer_manifest()
         buckets = {}
 
@@ -1616,11 +1645,31 @@ class KidsPrintShopApp:
             photo = self._get_sticker_tk(st["id"], st.get("scale", 1.0) * sc, st.get("flip", False), st.get("color_idx", 0))
             sx = x0 + st["x"] * sc
             sy = y0 + st["y"] * sc
-            cv.create_image(sx, sy, image=photo, anchor="center")
             if idx == self.selected_idx:
                 hw = photo.width() // 2 + 4
                 hh = photo.height() // 2 + 4
-                cv.create_rectangle(sx - hw, sy - hh, sx + hw, sy + hh, outline="#F39C12", width=3, dash=(5, 3))
+                if self.moving_sticker:
+                    # Grabbed state: warm translucent highlight fill behind sticker + bright gold dashed border
+                    cv.create_rectangle(
+                        sx - hw, sy - hh, sx + hw, sy + hh,
+                        fill="#F1C40F",
+                        stipple="gray25",
+                        outline="#F39C12",
+                        width=3,
+                        dash=(5, 3),
+                    )
+                    cv.create_image(sx, sy, image=photo, anchor="center")
+                else:
+                    # Selected (resting) state: dashed outline only
+                    cv.create_image(sx, sy, image=photo, anchor="center")
+                    cv.create_rectangle(
+                        sx - hw, sy - hh, sx + hw, sy + hh,
+                        outline="#F39C12",
+                        width=3,
+                        dash=(5, 3),
+                    )
+            else:
+                cv.create_image(sx, sy, image=photo, anchor="center")
 
         # Page Title / Message Text
         txt = page.get("text", "").strip()
@@ -1922,24 +1971,54 @@ class KidsPrintShopApp:
         self.render_canvas()
         self._autosave()
 
+    def _get_print_sticker_pil(self, pid, target_scale):
+        """Renders a high-res sticker via build_story_assets or build_expansion_pack when available."""
+        if target_scale > 1.0 and pid in _PROP_RENDERERS and not pid.startswith(("paint::", "shape_")):
+            render_fn, base_sz = _PROP_RENDERERS[pid]
+            try:
+                return render_fn(pid, scale=target_scale), base_sz, base_sz
+            except Exception:
+                pass
+        img = self._get_base_sticker_pil(pid)
+        return img, img.width, img.height
+
     # --- High-Res PIL Rendering & Print-Ready PDF Export ---
-    def _render_side_pil(self, side_key, coloring_mode=False):
+    def _render_side_pil(self, side_key, coloring_mode=False, out_size=None):
         fmt_key = self.project["format"]
         spec = FORMATS[fmt_key]
         lw, lh = spec["w"], spec["h"]
         page = self.project[side_key]
 
+        if out_size is not None:
+            tw, th = int(out_size[0]), int(out_size[1])
+            sx, sy = tw / float(lw), th / float(lh)
+            use_hires = True
+        else:
+            tw, th = lw, lh
+            sx, sy = 1.0, 1.0
+            use_hires = False
+        sc_avg = (sx + sy) / 2.0
+
+        def px(x):
+            return x * sx
+
+        def py(y):
+            return y * sy
+
+        def pw(w):
+            return max(1, round(w * sc_avg))
+
         bg_col = "#FFFFFF" if coloring_mode else page["bg"]
-        img = Image.new("RGBA", (lw, lh), bg_col)
+        img = Image.new("RGBA", (tw, th), bg_col)
         d = ImageDraw.Draw(img)
 
-        d.rectangle([0, 0, lw - 1, lh - 1], outline="#2C3E50", width=4)
+        d.rectangle([0, 0, tw - 1, th - 1], outline="#2C3E50", width=pw(4))
 
         b_id = page.get("border", "NONE")
         if b_id == "DOUBLE":
             col = "#2C3E50" if coloring_mode else "#2980B9"
-            d.rectangle([14, 14, lw - 15, lh - 15], outline=col, width=5)
-            d.rectangle([24, 24, lw - 25, lh - 25], outline=col, width=2)
+            d.rectangle([px(14), py(14), tw - 1 - px(14), th - 1 - py(14)], outline=col, width=pw(5))
+            d.rectangle([px(24), py(24), tw - 1 - px(24), th - 1 - py(24)], outline=col, width=pw(2))
         elif b_id != "NONE":
             palette = ["#2C3E50"] if coloring_mode else ["#E74C3C", "#F39C12", "#27AE60", "#2980B9", "#8E44AD"]
             idx = 0
@@ -1947,57 +2026,90 @@ class KidsPrintShopApp:
                 for y in (18, lh - 18):
                     c = palette[idx % len(palette)]
                     if b_id == "HEARTS":
-                        d.ellipse([x - 7, y - 6, x, y + 1], fill=c)
-                        d.ellipse([x, y - 6, x + 7, y + 1], fill=c)
-                        d.polygon([(x - 7, y - 1), (x + 7, y - 1), (x, y + 8)], fill=c)
+                        d.ellipse([px(x - 7), py(y - 6), px(x), py(y + 1)], fill=c)
+                        d.ellipse([px(x), py(y - 6), px(x + 7), py(y + 1)], fill=c)
+                        d.polygon([(px(x - 7), py(y - 1)), (px(x + 7), py(y - 1)), (px(x), py(y + 8))], fill=c)
                     elif b_id == "STRIPES":
-                        d.rectangle([x - 8, y - 5, x + 8, y + 5], fill=c)
+                        d.rectangle([px(x - 8), py(y - 5), px(x + 8), py(y + 5)], fill=c)
                     else:
-                        d.ellipse([x - 6, y - 6, x + 6, y + 6], fill=c)
+                        d.ellipse([px(x - 6), py(y - 6), px(x + 6), py(y + 6)], fill=c)
                     idx += 1
             for y in range(48, lh - 40, 34):
                 for x in (18, lw - 18):
                     c = palette[idx % len(palette)]
-                    d.ellipse([x - 6, y - 6, x + 6, y + 6], fill=c)
+                    d.ellipse([px(x - 6), py(y - 6), px(x + 6), py(y + 6)], fill=c)
                     idx += 1
 
         if fmt_key == "POSTCARD" and side_key == "back":
             mid_x = lw // 2
-            d.line([(mid_x, 28), (mid_x, lh - 28)], fill="#95A5A6", width=3)
-            d.rectangle([lw - 90, 30, lw - 30, 90], fill="#FFFFFF" if coloring_mode else "#FADBD8", outline="#2C3E50", width=2)
+            d.line([(px(mid_x), py(28)), (px(mid_x), py(lh - 28))], fill="#95A5A6", width=pw(3))
+            d.rectangle(
+                [px(lw - 90), py(30), px(lw - 30), py(90)],
+                fill="#FFFFFF" if coloring_mode else "#FADBD8",
+                outline="#2C3E50",
+                width=pw(2),
+            )
             for k in range(3):
                 ly = 165 + k * 56
-                d.line([(mid_x + 24, ly), (lw - 30, ly)], fill="#7F8C8D", width=3)
+                d.line([(px(mid_x + 24), py(ly)), (px(lw - 30), py(ly))], fill="#7F8C8D", width=pw(3))
 
         if fmt_key == "AWARD":
             rx, ry = lw // 2, lh - 78
-            d.polygon([(rx - 18, ry + 14), (rx - 28, lh - 16), (rx - 6, lh - 26)], fill="#FFFFFF" if coloring_mode else "#C0392B", outline="#2C3E50")
-            d.polygon([(rx + 18, ry + 14), (rx + 6, lh - 26), (rx + 28, lh - 16)], fill="#FFFFFF" if coloring_mode else "#C0392B", outline="#2C3E50")
-            d.ellipse([rx - 36, ry - 36, rx + 36, ry + 36], fill="#FFFFFF" if coloring_mode else "#F1C40F", outline="#2C3E50", width=3)
+            d.polygon(
+                [(px(rx - 18), py(ry + 14)), (px(rx - 28), py(lh - 16)), (px(rx - 6), py(lh - 26))],
+                fill="#FFFFFF" if coloring_mode else "#C0392B",
+                outline="#2C3E50",
+                width=pw(1),
+            )
+            d.polygon(
+                [(px(rx + 18), py(ry + 14)), (px(rx + 6), py(lh - 26)), (px(rx + 28), py(lh - 16))],
+                fill="#FFFFFF" if coloring_mode else "#C0392B",
+                outline="#2C3E50",
+                width=pw(1),
+            )
+            d.ellipse(
+                [px(rx - 36), py(ry - 36), px(rx + 36), py(ry + 36)],
+                fill="#FFFFFF" if coloring_mode else "#F1C40F",
+                outline="#2C3E50",
+                width=pw(3),
+            )
 
         for st in page.get("stickers", []):
-            pimg = self._get_base_sticker_pil(st["id"])
-            pimg = recolor_sticker_image(pimg, st["id"], st.get("color_idx", 0))
+            sc = float(st.get("scale", 1.0))
+            base_sample = self._get_base_sticker_pil(st["id"])
+            if use_hires:
+                render_scale = sc * max(sx, sy)
+                pimg, base_w, base_h = self._get_print_sticker_pil(st["id"], render_scale)
+            else:
+                pimg = base_sample
+                base_w, base_h = pimg.width, pimg.height
+            pimg = recolor_sticker_image(
+                pimg,
+                st["id"],
+                st.get("color_idx", 0),
+                sample_img=base_sample,
+            )
             if st.get("flip"):
                 pimg = ImageOps.mirror(pimg)
-            sc = float(st.get("scale", 1.0))
-            nw, nh = max(20, int(pimg.width * sc)), max(20, int(pimg.height * sc))
-            pimg = pimg.resize((nw, nh), Image.Resampling.LANCZOS)
-            img.alpha_composite(pimg, (int(st["x"] - nw // 2), int(st["y"] - nh // 2)))
+            nw = max(20, round(base_w * sc * sx))
+            nh = max(20, round(base_h * sc * sy))
+            if pimg.size != (nw, nh):
+                pimg = pimg.resize((nw, nh), Image.Resampling.LANCZOS)
+            img.alpha_composite(pimg, (int(round(px(st["x"])) - nw // 2), int(round(py(st["y"])) - nh // 2)))
 
         txt = page.get("text", "").strip()
         subtxt = page.get("subtext", "").strip() if fmt_key == "AWARD" else ""
         tcol = "#2C3E50" if coloring_mode else page.get("text_color", "#2C3E50")
 
         if txt:
-            fnt = load_pil_font(28, bold=True)
+            fnt = load_pil_font(max(12, round(28 * sy)), bold=True)
             tx = int(lw * 0.27) if (fmt_key == "POSTCARD" and side_key == "back") else lw // 2
             ty = (lh // 2) if (fmt_key == "POSTCARD" and side_key == "back") else (54 if side_key == "front" else int(lh * 0.35))
-            d.text((tx, ty), txt, font=fnt, fill=tcol, anchor="mm")
+            d.text((round(px(tx)), round(py(ty))), txt, font=fnt, fill=tcol, anchor="mm")
 
         if subtxt:
-            sub_fnt = load_pil_font(20, bold=True)
-            d.text((lw // 2, 114), subtxt, font=sub_fnt, fill=tcol, anchor="mm")
+            sub_fnt = load_pil_font(max(10, round(20 * sy)), bold=True)
+            d.text((round(px(lw // 2)), round(py(114))), subtxt, font=sub_fnt, fill=tcol, anchor="mm")
 
         rgb = img.convert("RGB")
         if coloring_mode:
@@ -2008,7 +2120,6 @@ class KidsPrintShopApp:
     def _build_print_pages(self, coloring=False):
         """Builds the final 150 DPI PIL page image(s) for printing."""
         fmt_key = self.project["format"]
-        front_img = self._render_side_pil("front", coloring_mode=coloring)
         pages = []
 
         if fmt_key == "CARD":
@@ -2019,9 +2130,8 @@ class KidsPrintShopApp:
             qw, qh = sheet_w // 2, sheet_h // 2
             sheet = Image.new("RGB", (sheet_w, sheet_h), "#FFFFFF")
 
-            front_q = front_img.resize((qw, qh), Image.Resampling.LANCZOS)
-            back_img = self._render_side_pil("back", coloring_mode=coloring)
-            inside_q = back_img.resize((qw, qh), Image.Resampling.LANCZOS).rotate(180)
+            front_q = self._render_side_pil("front", coloring_mode=coloring, out_size=(qw, qh))
+            inside_q = self._render_side_pil("back", coloring_mode=coloring, out_size=(qw, qh)).rotate(180)
 
             sheet.paste(inside_q, (0, 0))
             sheet.paste(front_q, (qw, qh))
@@ -2043,9 +2153,8 @@ class KidsPrintShopApp:
             hh = sheet_h // 2
             sheet = Image.new("RGB", (sheet_w, sheet_h), "#FFFFFF")
 
-            front_h = front_img.resize((sheet_w, hh), Image.Resampling.LANCZOS)
-            back_img = self._render_side_pil("back", coloring_mode=coloring)
-            back_h = back_img.resize((sheet_w, hh), Image.Resampling.LANCZOS).rotate(180)
+            front_h = self._render_side_pil("front", coloring_mode=coloring, out_size=(sheet_w, hh))
+            back_h = self._render_side_pil("back", coloring_mode=coloring, out_size=(sheet_w, hh)).rotate(180)
 
             sheet.paste(back_h, (0, 0))
             sheet.paste(front_h, (0, hh))
@@ -2059,9 +2168,9 @@ class KidsPrintShopApp:
 
         else:
             if fmt_key == "SIGN":
-                pages.append(front_img.resize((1275, 1650), Image.Resampling.LANCZOS))
+                pages.append(self._render_side_pil("front", coloring_mode=coloring, out_size=(1275, 1650)))
             else:  # AWARD (landscape)
-                pages.append(front_img.resize((1650, 1275), Image.Resampling.LANCZOS))
+                pages.append(self._render_side_pil("front", coloring_mode=coloring, out_size=(1650, 1275)))
 
         return pages
 
