@@ -1,6 +1,6 @@
 # KidComp software suite #
 
-This is a set of simple software apps meant to minimize friction for very young users not having much computer experience. Introductory mini games ```kidsmouse.py``` and ```kidskeyboard.py``` introduce basic mouse and keyboard usage. Other apps are meant to be useful tools and utilities (speaking calculator, word processor, speaking dictionary, speaking encyclopedia, story writer, paint. It was developed for use on a low-spec, 32-bit AntiX Linux machine but should work on other systems too.
+This is a set of simple software apps meant to minimize friction for very young users not having much computer experience. Introductory mini games ```kidsmouse.py``` and ```kidskeyboard.py``` introduce basic mouse and keyboard usage. Other apps are meant to be useful tools and utilities (word processor, speaking dictionary, speaking encyclopedia, story writer, paint). It was developed for use on a low-spec, 32-bit AntiX Linux machine but should work on other systems too.
 
 # Installation #
 

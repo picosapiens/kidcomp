@@ -200,6 +200,7 @@ DEFAULT_STATE = {
     "advanced_mode": False,
     "voice_on": True,
     "shape_idx": 0,  # 0 = Blocks
+    "stage": 1,      # 1 = Balance Scale, 2 = Frog Hop, 3 = Calculator
 }
 
 def load_settings():
@@ -231,6 +232,34 @@ just_evaluated = False
 last_equation_text = ""
 last_visual_op = None
 bonk_warning = False
+
+# --- Stage 1 (Balance Scale) & Stage 2 (Frog Hop) State ---
+current_stage = state.get("stage", 1)
+if current_stage not in (1, 2, 3):
+    current_stage = 1
+
+bal_left_terms = [5]      # e.g., [5] in Simple, [4, 3] in Advanced
+bal_right_base = 2        # fixed orange tokens already on right pan
+bal_guess_val = 0         # live blue tokens placed on right pan
+bal_solved = False
+bal_star_awarded = False
+bal_stars = 0
+
+frog_max = 10
+frog_start = 2
+frog_target = 6
+frog_landed = None        # None = live preview only; integer = committed hop
+frog_hop_dir = "+"        # "+" or "-"
+frog_hop_mag = 0
+frog_solved = False
+frog_star_awarded = False
+frog_stars = 0
+
+frog_anim_active = False
+frog_anim_pos = None      # float position along number line during hop
+frog_anim_y_off = 0.0     # vertical bounce offset in pixels
+frog_dance_phase = 0      # > 0 while celebrating at goal
+frog_anim_after_id = None
 
 def format_number(val):
     if abs(val) < 1e-9:
@@ -313,6 +342,14 @@ def draw_visual_board(event=None):
     if w < 50 or h < 50:
         return
 
+    if current_stage == 1:
+        draw_balance_board(w, h)
+        return
+    if current_stage == 2:
+        draw_frog_board(w, h)
+        return
+
+    # --- STAGE 3: Existing Calculator Visual Board (Unmodified) ---
     shape_name, shape_kind = SHAPES[state["shape_idx"] % len(SHAPES)]
 
     try:
@@ -400,7 +437,6 @@ def draw_visual_board(event=None):
 
     is_negative = cur_val < 0
 
-    # Place-value Tens-Rods + Ones when count exceeds 60
     if count > MAX_VISUAL_ITEMS:
         tens = count // 10
         ones = count % 10
@@ -458,7 +494,6 @@ def draw_visual_board(event=None):
     cell_h = min(avail_h / max(rows, 3), 68)
     radius = max(8, min(int(min(cell_w, cell_h) * 0.36), 22))
 
-    # Draw subtle 10-frame containers behind each row of 10
     for r in range(rows):
         ry0 = top_y + r * cell_h + 3
         ry1 = top_y + (r + 1) * cell_h - 3
@@ -485,7 +520,6 @@ def draw_visual_board(event=None):
             fill_c, out_c = "#1e88e5", "#0d47a1"
 
         draw_token(cx, cy, radius, shape_kind, fill_c, out_c, ghost=False)
-
 
 def draw_subtraction_grid(w, h, start_count, take_count, shape_kind):
     remaining = max(0, start_count - take_count)
@@ -657,8 +691,513 @@ def draw_division_trays(w, h, dividend, divisor, shape_kind):
                 11, shape_kind, "#ff7043", "#bf360c", ghost=False
             )
 
-# --- Calculator Actions ---
+# --- Stage 1: Balance Scale Logic & Renderer (Live-Tilting) ---
+def _evaluate_balance_live(announce_unbalanced=False):
+    global bal_guess_val, bal_solved, bal_star_awarded, bal_stars
+    guess = int(current_input)
+    bal_guess_val = guess
+    left_total = sum(bal_left_terms)
+    right_total = bal_right_base + guess
+
+    if right_total == left_total:
+        was_solved = bal_solved
+        bal_solved = True
+        equals_btn.config(text="Next Puzzle ➔", font=(ui_font_family, 18, "bold"))
+        if not bal_star_awarded:
+            bal_star_awarded = True
+            bal_stars += 1
+        if not was_solved:
+            play_sound(CHIME_SOUND)
+            speak_text(f"Balanced! {left_total} equals {right_total}!")
+    else:
+        bal_solved = False
+        equals_btn.config(text="Check =", font=(ui_font_family, 24, "bold"))
+        if announce_unbalanced:
+            play_sound(BONK_SOUND)
+            side_msg = "Too heavy!" if right_total > left_total else "Too light!"
+            speak_text(f"{side_msg} Right side is {right_total}")
+
+def new_balance_puzzle(speak=True):
+    global bal_left_terms, bal_right_base, bal_guess_val, bal_solved, bal_star_awarded
+    global current_input, bonk_warning
+
+    bonk_warning = False
+    bal_guess_val = 0
+    bal_solved = False
+    bal_star_awarded = False
+    current_input = "0"
+    if "equals_btn" in globals():
+        equals_btn.config(text="Check =", font=(ui_font_family, 24, "bold"))
+
+    if state["advanced_mode"]:
+        total = random.randint(7, 16)
+        a = random.randint(2, total - 2)
+        b = total - a
+        bal_left_terms = [a, b]
+        bal_right_base = random.randint(1, min(9, total - 1))
+    else:
+        total = random.randint(1, 10)
+        bal_left_terms = [total]
+        bal_right_base = 0
+
+    if speak:
+        left_str = " + ".join(str(x) for x in bal_left_terms)
+        if bal_right_base > 0:
+            speak_text(f"Balance {left_str} equals {bal_right_base} plus how many?")
+        else:
+            speak_text(f"Make {total} on the right pan!")
+    refresh_display()
+
+def _draw_pan_tokens(cx, pan_y, groups, shape_kind):
+    """Draws subitizable 5-wide stacks of tokens resting on a balance pan."""
+    total_n = sum(cnt for cnt, _, _ in groups)
+    if total_n <= 0:
+        return
+    cols = 5
+    r = 12 if total_n <= 10 else 10
+    step_x = r * 2.35
+    step_y = r * 2.35
+
+    flat = []
+    for cnt, fill_c, out_c in groups:
+        for _ in range(cnt):
+            flat.append((fill_c, out_c))
+
+    for idx, (fill_c, out_c) in enumerate(flat):
+        row = idx // cols
+        col = idx % cols
+        row_count = min(cols, total_n - row * cols)
+        x0 = cx - ((row_count - 1) * step_x) / 2.0
+        tx = x0 + col * step_x
+        ty = pan_y - r - 4 - row * step_y
+        draw_token(tx, ty, r, shape_kind, fill_c, out_c, ghost=False)
+
+def draw_balance_board(w, h):
+    _, shape_kind = SHAPES[state["shape_idx"] % len(SHAPES)]
+    left_total = sum(bal_left_terms)
+    added = int(current_input)
+    right_total = bal_right_base + added
+
+    left_expr = " + ".join(str(x) for x in bal_left_terms)
+    right_entry_str = "?" if (added == 0 and not bal_solved) else str(added)
+    if bal_right_base > 0:
+        eq_str = f"{left_expr}  =  {bal_right_base} + {right_entry_str}"
+    else:
+        eq_str = f"{left_expr}  =  {right_entry_str}"
+
+    if bal_solved:
+        banner = f"Balanced!  {eq_str}"
+        ban_col = "#2e7d32"
+    elif added > 0 and right_total > left_total:
+        banner = f"Too heavy on the right! ({right_total} > {left_total})"
+        ban_col = "#d84315"
+    elif added > 0 and right_total < left_total:
+        banner = f"Too light on the right! ({right_total} < {left_total})"
+        ban_col = "#1565c0"
+    else:
+        banner = f"Make it level:  {eq_str}"
+        ban_col = "#4a4031"
+
+    board.create_text(w // 2, 24, text=banner, font=(ui_font_family, 15, "bold"), fill=ban_col)
+    board.create_text(w - 18, 24, text=f"★ {bal_stars}", font=(ui_font_family, 13, "bold"), fill="#ef6c00", anchor="e")
+
+    # Live tilt angle from current weight difference
+    diff = right_total - left_total
+    angle_deg = max(-14.0, min(14.0, diff * 2.8))
+    rad = math.radians(angle_deg)
+
+    fulcrum_x = w * 0.5
+    fulcrum_y = h * 0.72
+    beam_half = min(w * 0.34, 165.0)
+
+    # Pedestal & Fulcrum Triangle
+    board.create_rectangle(fulcrum_x - 56, fulcrum_y + 42, fulcrum_x + 56, fulcrum_y + 56, fill="#8d6e63", outline="#4e342e", width=2)
+    board.create_polygon(
+        fulcrum_x, fulcrum_y,
+        fulcrum_x - 28, fulcrum_y + 42,
+        fulcrum_x + 28, fulcrum_y + 42,
+        fill="#ffb300", outline="#6d4c41", width=2
+    )
+
+    cmp_sym = "=" if diff == 0 else ("<" if left_total < right_total else ">")
+    board.create_text(
+        fulcrum_x, fulcrum_y + 26,
+        text=cmp_sym,
+        font=(ui_font_family, 13, "bold"),
+        fill="#2e7d32" if diff == 0 else "#4e342e",
+    )
+
+    # Tilted Beam
+    lx = fulcrum_x - beam_half * math.cos(rad)
+    ly = fulcrum_y - beam_half * math.sin(rad)
+    rx = fulcrum_x + beam_half * math.cos(rad)
+    ry = fulcrum_y + beam_half * math.sin(rad)
+
+    beam_col = "#43a047" if bal_solved else "#5d4037"
+    board.create_line(lx, ly, rx, ry, fill=beam_col, width=8, capstyle=tk.ROUND)
+    board.create_oval(fulcrum_x - 8, fulcrum_y - 8, fulcrum_x + 8, fulcrum_y + 8, fill="#fff8e1", outline="#4e342e", width=2)
+
+    # Left & Right Hanging Pans
+    pan_w = 136
+    drop = 22
+    right_lbl = (
+        f"Right: {right_total}"
+        if (added > 0 or bal_solved)
+        else (f"Right: {bal_right_base} + ?" if bal_right_base > 0 else "Right: ?")
+    )
+    for side, px, py, total_lbl, groups in [
+        ("L", lx, ly - drop, f"Left: {left_total}", [(left_total, "#ff8f00", "#b26a00")]),
+        (
+            "R", rx, ry - drop,
+            right_lbl,
+            [(bal_right_base, "#ff8f00", "#b26a00"), (added, "#1e88e5", "#0d47a1")],
+        ),
+    ]:
+        board.create_line(px, py + drop, px, py, fill="#6d4c41", width=4)
+        board.create_rectangle(
+            px - pan_w / 2, py, px + pan_w / 2, py + 10,
+            fill="#90caf9" if side == "R" else "#d7ccc8",
+            outline="#1565c0" if side == "R" else "#5d4037",
+            width=2,
+        )
+        _draw_pan_tokens(px, py, groups, shape_kind)
+        board.create_text(
+            px, py + drop + 22,
+            text=total_lbl,
+            font=(ui_font_family, 11, "bold"),
+            fill="#4e342e",
+        )
+
+    hint = "Tap Next Puzzle ➔ or try other numbers!" if bal_solved else "Type a number or tap the right pan (+1)"
+    board.create_text(w // 2, h - 18, text=hint, font=(ui_font_family, 11, "bold"), fill="#6d5d46")
+
+
+# --- Stage 2: Number Line Frog Hop Logic & Renderer (Animated Hops + Happy Dance) ---
+def _cancel_frog_anim():
+    global frog_anim_active, frog_anim_pos, frog_anim_y_off, frog_dance_phase, frog_anim_after_id
+    if frog_anim_after_id is not None:
+        try:
+            root.after_cancel(frog_anim_after_id)
+        except Exception:
+            pass
+        frog_anim_after_id = None
+    frog_anim_active = False
+    frog_anim_pos = None
+    frog_anim_y_off = 0.0
+    frog_dance_phase = 0
+
+def new_frog_puzzle(speak=True):
+    global frog_max, frog_start, frog_target, frog_landed, frog_hop_dir, frog_hop_mag
+    global frog_solved, frog_star_awarded, current_input, bonk_warning
+
+    _cancel_frog_anim()
+    bonk_warning = False
+    frog_landed = None
+    frog_hop_dir = "+"
+    frog_hop_mag = 0
+    frog_solved = False
+    frog_star_awarded = False
+    current_input = "0"
+    if "equals_btn" in globals():
+        equals_btn.config(text="Hop =", font=(ui_font_family, 26, "bold"))
+
+    if state["advanced_mode"]:
+        frog_max = 20
+        frog_start = random.randint(2, 18)
+        while True:
+            step = random.choice([-7, -6, -5, -4, -3, -2, 2, 3, 4, 5, 6, 7, 8])
+            cand = frog_start + step
+            if 0 <= cand <= frog_max and cand != frog_start:
+                frog_target = cand
+                break
+    else:
+        frog_max = 10
+        frog_start = random.randint(0, 7)
+        frog_target = random.randint(frog_start + 1, min(10, frog_start + 6))
+
+    if speak:
+        speak_text(f"Frog is at {frog_start}. Hop to {frog_target}!")
+    refresh_display()
+
+def _start_frog_hop_animation(start_n, end_n, raw_landed):
+    global frog_anim_active, frog_anim_pos, frog_anim_y_off, frog_dance_phase, frog_anim_after_id
+    _cancel_frog_anim()
+
+    if start_n == end_n:
+        _finish_frog_hop(raw_landed)
+        return
+
+    frog_anim_active = True
+    frog_anim_pos = float(start_n)
+    frog_anim_y_off = 0.0
+    step_dir = 1 if end_n > start_n else -1
+    total_hops = abs(end_n - start_n)
+    substeps_per_hop = 6
+    total_frames = total_hops * substeps_per_hop
+    arc_h = 34.0 if frog_max <= 10 else 26.0
+
+    def tick(frame_idx):
+        global frog_anim_active, frog_anim_pos, frog_anim_y_off, frog_anim_after_id
+        if current_stage != 2 or not frog_anim_active:
+            return
+        if frame_idx >= total_frames:
+            frog_anim_active = False
+            frog_anim_pos = float(end_n)
+            frog_anim_y_off = 0.0
+            frog_anim_after_id = None
+            _finish_frog_hop(raw_landed)
+            return
+
+        hop_idx = frame_idx // substeps_per_hop
+        sub_t = (frame_idx % substeps_per_hop) / float(substeps_per_hop)
+        if sub_t == 0.0:
+            play_sound(CLICK_SOUND)
+
+        frog_anim_pos = start_n + step_dir * (hop_idx + sub_t)
+        frog_anim_y_off = -math.sin(math.pi * sub_t) * arc_h
+        draw_visual_board()
+        frog_anim_after_id = root.after(32, lambda: tick(frame_idx + 1))
+
+    tick(0)
+
+def _finish_frog_hop(raw_landed):
+    global frog_landed, frog_solved, frog_star_awarded, frog_stars
+    if raw_landed < 0 or raw_landed > frog_max:
+        play_sound(BONK_SOUND)
+        speak_text("Splash! Off the pond!")
+        frog_landed = max(0, min(frog_max, raw_landed))
+        refresh_display()
+        return
+
+    frog_landed = raw_landed
+    if raw_landed == frog_target:
+        frog_solved = True
+        equals_btn.config(text="Next Puzzle ➔", font=(ui_font_family, 18, "bold"))
+        if not frog_star_awarded:
+            frog_star_awarded = True
+            frog_stars += 1
+        play_sound(CHIME_SOUND)
+        speak_text(f"Yum! Landed on {raw_landed}!")
+        refresh_display()
+        _start_frog_happy_dance()
+    else:
+        play_sound(BONK_SOUND)
+        speak_text(f"Landed on {raw_landed}. Try again!")
+        refresh_display()
+
+def _start_frog_happy_dance():
+    global frog_dance_phase, frog_anim_y_off, frog_anim_after_id
+    dance_frames = 18
+
+    def dance_tick(step_i):
+        global frog_dance_phase, frog_anim_y_off, frog_anim_after_id
+        if current_stage != 2 or not frog_solved:
+            frog_dance_phase = 0
+            frog_anim_y_off = 0.0
+            return
+        if step_i >= dance_frames:
+            frog_dance_phase = 0
+            frog_anim_y_off = 0.0
+            frog_anim_after_id = None
+            draw_visual_board()
+            return
+
+        frog_dance_phase = step_i + 1
+        frog_anim_y_off = -abs(math.sin(step_i * math.pi / 3.0)) * 18.0
+        draw_visual_board()
+        frog_anim_after_id = root.after(75, lambda: dance_tick(step_i + 1))
+
+    dance_tick(0)
+
+def _draw_hop_chain(x_for, line_y, start_n, end_n, color, dash_pat):
+    """Draws individual 1-unit hop bumps between start_n and end_n so children can count each jump."""
+    if start_n == end_n:
+        return
+    step = 1 if end_n > start_n else -1
+    bump_h = 26 if frog_max <= 10 else 20
+    for cur_n in range(start_n, end_n, step):
+        nxt_n = cur_n + step
+        x0 = x_for(cur_n)
+        x1 = x_for(nxt_n)
+        xm = (x0 + x1) / 2.0
+        board.create_line(
+            x0, line_y - 16,
+            xm, line_y - 16 - bump_h,
+            x1, line_y - 16,
+            smooth=True, fill=color, width=3, dash=dash_pat
+        )
+
+def draw_frog_board(w, h):
+    _, shape_kind = SHAPES[state["shape_idx"] % len(SHAPES)]
+    diff = frog_target - frog_start
+    need_sign = "+" if diff >= 0 else "−"
+
+    if frog_anim_active:
+        banner = "Boing! Hopping along..."
+        ban_col = "#00695c"
+    elif frog_solved:
+        banner = f"Yum!  {frog_start} {need_sign} {abs(diff)} = {frog_target}"
+        ban_col = "#2e7d32"
+    elif frog_landed is not None:
+        dir_word = "too far" if (diff > 0 and frog_landed > frog_target) or (diff < 0 and frog_landed < frog_target) else "short"
+        banner = f"Landed on {frog_landed} ({dir_word}) — bug is at {frog_target}!"
+        ban_col = "#d84315"
+    else:
+        prompt_op = "" if not state["advanced_mode"] else "(+ or −) "
+        banner = f"Frog at {frog_start} → Hop {prompt_op}to {frog_target}!"
+        ban_col = "#4a4031"
+
+    board.create_text(w // 2, 24, text=banner, font=(ui_font_family, 15, "bold"), fill=ban_col)
+    board.create_text(w - 18, 24, text=f"★ {frog_stars}", font=(ui_font_family, 13, "bold"), fill="#ef6c00", anchor="e")
+
+    pad_x = 34
+    line_y = h * 0.68
+    usable_w = w - pad_x * 2
+    step_w = usable_w / float(frog_max)
+
+    def x_for(n):
+        return pad_x + n * step_w
+
+    # Pond Water Strip & Number Line
+    board.create_rectangle(pad_x - 14, line_y + 6, w - pad_x + 14, line_y + 38, fill="#bbdefb", outline="#90caf9", width=1)
+    board.create_line(pad_x, line_y, w - pad_x, line_y, fill="#37474f", width=3)
+
+    for n in range(frog_max + 1):
+        tx = x_for(n)
+        is_key = (n in (frog_start, frog_target) or n == frog_landed or (frog_max == 20 and n % 5 == 0))
+        tick_h = 11 if is_key else 6
+        board.create_line(tx, line_y - tick_h, tx, line_y + tick_h, fill="#37474f", width=2 if is_key else 1)
+
+        if frog_max <= 10 or n % 2 == 0 or n in (frog_start, frog_target, frog_landed):
+            lbl_col = "#1b5e20" if n == frog_start else ("#d84315" if n == frog_target else "#4a4031")
+            board.create_text(tx, line_y + 22, text=str(n), font=(ui_font_family, 10, "bold"), fill=lbl_col)
+
+    # Start Lilypad & Target Treat Marker
+    sx = x_for(frog_start)
+    tx = x_for(frog_target)
+    board.create_oval(sx - 18, line_y - 6, sx + 18, line_y + 6, fill="#81c784", outline="#2e7d32", width=2)
+    board.create_oval(tx - 18, line_y - 6, tx + 18, line_y + 6, fill="#a5d6a7", outline="#2e7d32", width=2)
+
+    if not frog_solved:
+        draw_token(tx, line_y - 24, 13, shape_kind, "#ff7043", "#bf360c", ghost=False)
+
+    # Live Preview Arc, Mid-Hop Trail, or Committed Hop Arc
+    frog_pos = float(frog_start)
+    typed_mag = int(current_input)
+    if frog_anim_active and frog_anim_pos is not None:
+        reached_n = int(round(frog_anim_pos))
+        _draw_hop_chain(x_for, line_y, frog_start, reached_n, "#00897b", (4, 2))
+        frog_pos = frog_anim_pos
+    elif frog_landed is None and typed_mag > 0:
+        delta = -typed_mag if frog_hop_dir == "-" else typed_mag
+        preview_end = max(0, min(frog_max, frog_start + delta))
+        _draw_hop_chain(x_for, line_y, frog_start, preview_end, "#0288d1", (3, 3))
+        px = x_for(preview_end)
+        board.create_oval(px - 8, line_y - 24, px + 8, line_y - 8, outline="#0288d1", width=2, dash=(3, 2))
+    elif frog_landed is not None:
+        clamped_land = max(0, min(frog_max, frog_landed))
+        arc_col = "#2e7d32" if frog_solved else "#e53935"
+        _draw_hop_chain(x_for, line_y, frog_start, clamped_land, arc_col, (6, 3))
+        if clamped_land != frog_start:
+            lx = x_for(clamped_land)
+            sign_lbl = "+" if clamped_land > frog_start else "−"
+            board.create_text(
+                (sx + lx) / 2.0, line_y - 52,
+                text=f"{sign_lbl}{abs(clamped_land - frog_start)}",
+                font=(ui_font_family, 12, "bold"),
+                fill=arc_col,
+            )
+        frog_pos = float(clamped_land)
+
+    # Draw Friendly Frog Avatar (with Happy Dance Wiggle, Arms, and Sparkles!)
+    dance_sway = 0.0
+    if frog_dance_phase > 0:
+        dance_sway = math.sin(frog_dance_phase * math.pi / 2.0) * 6.0
+
+    fx = x_for(frog_pos) + dance_sway
+    fy = line_y - 24 + frog_anim_y_off
+
+    # Dancing arms & celebratory star sparkles when solved
+    if frog_solved:
+        arm_wave = math.sin(frog_dance_phase * math.pi / 2.0) * 9.0 if frog_dance_phase > 0 else 4.0
+        board.create_line(fx - 15, fy, fx - 27, fy - 12 - arm_wave, fill="#2e7d32", width=4, capstyle=tk.ROUND)
+        board.create_line(fx + 15, fy, fx + 27, fy - 12 + arm_wave, fill="#2e7d32", width=4, capstyle=tk.ROUND)
+        if frog_dance_phase > 0:
+            for sp_dx, sp_dy, sp_col in [(-30, -34, "#ffb300"), (30, -34, "#ff7043"), (0, -44, "#29b6f6")]:
+                jitter = ((frog_dance_phase % 3) - 1) * 3
+                draw_token(fx + sp_dx + jitter, fy + sp_dy - jitter, 6, "star", sp_col, "#ef6c00", ghost=False)
+
+    board.create_oval(fx - 17, fy - 14, fx + 17, fy + 14, fill="#43a047", outline="#1b5e20", width=2)
+    board.create_oval(fx - 12, fy - 20, fx - 3, fy - 11, fill="#ffffff", outline="#1b5e20", width=2)
+    board.create_oval(fx + 3, fy - 20, fx + 12, fy - 11, fill="#ffffff", outline="#1b5e20", width=2)
+    board.create_oval(fx - 9, fy - 17, fx - 6, fy - 14, fill="#1b5e20", outline="")
+    board.create_oval(fx + 6, fy - 17, fx + 9, fy - 14, fill="#1b5e20", outline="")
+    if frog_solved:
+        board.create_oval(fx - 7, fy - 2, fx + 7, fy + 8, fill="#ff7043", outline="#1b5e20", width=2)
+    else:
+        board.create_arc(fx - 9, fy - 4, fx + 9, fy + 8, start=200, extent=140, style=tk.ARC, outline="#1b5e20", width=2)
+
+    hint = "Tap Next Puzzle ➔ or try other jumps!" if frog_solved else (
+        "Type hops (or tap the pond) and press Hop =" if not state["advanced_mode"] else "Choose + or −, enter hops, and press Hop ="
+    )
+    board.create_text(w // 2, h - 18, text=hint, font=(ui_font_family, 11, "bold"), fill="#6d5d46")
+
+# --- Direct Touchpad / Canvas Click Support for Stages 1 & 2 ---
+def on_board_click(event, delta_step=1):
+    global current_input, frog_hop_dir, frog_landed, frog_solved
+    _cancel_frog_anim()
+    w = max(100, board.winfo_width())
+    if current_stage == 1:
+        # Clicking the right half of the balance board steps the right-pan blocks by +1 (or -1 on right-click)
+        if event.x >= w * 0.48 or delta_step < 0:
+            cur_n = int(current_input)
+            nxt_n = max(0, min(20, cur_n + delta_step))
+            if nxt_n == cur_n:
+                play_sound(BONK_SOUND)
+                return
+            current_input = str(nxt_n)
+            play_sound(CLICK_SOUND if delta_step > 0 else CLEAR_SOUND)
+            speak_text(current_input)
+            _evaluate_balance_live(announce_unbalanced=False)
+            refresh_display()
+    elif current_stage == 2:
+        # Clicking along the number line aims the frog directly at that number!
+        pad_x = 34
+        usable_w = max(40.0, w - pad_x * 2)
+        clicked_n = int(round(((event.x - pad_x) / usable_w) * frog_max))
+        clicked_n = max(0, min(frog_max, clicked_n))
+        diff = clicked_n - frog_start
+        if diff < 0 and not state["advanced_mode"]:
+            play_sound(BONK_SOUND)
+            return
+        frog_solved = False
+        frog_landed = None
+        equals_btn.config(text="Hop =", font=(ui_font_family, 26, "bold"))
+        frog_hop_dir = "-" if diff < 0 else "+"
+        current_input = str(abs(diff))
+        play_sound(CLICK_SOUND)
+        speak_text(f"{'minus ' if diff < 0 else ''}{abs(diff)}")
+        refresh_display()
+
+# --- Calculator & Mini-Game Actions ---
 def refresh_display():
+    if current_stage == 1:
+        left_expr = " + ".join(str(x) for x in bal_left_terms)
+        sub_display_var.set(f"{left_expr} = {bal_right_base} + ?" if bal_right_base > 0 else f"{left_expr} = ?")
+        display_var.set(current_input)
+        display_label.config(fg="#2e7d32" if bal_solved else "#1565c0", bg="#e8f5e9" if bal_solved else "#fdf6e3")
+        draw_visual_board()
+        return
+
+    if current_stage == 2:
+        sub_display_var.set(f"Frog {frog_start}  →  Bug {frog_target}")
+        sign_txt = "−" if frog_hop_dir == "-" else "+"
+        display_var.set(f"{sign_txt}{current_input}")
+        display_label.config(fg="#2e7d32" if frog_solved else "#00695c", bg="#e8f5e9" if frog_solved else "#fdf6e3")
+        draw_visual_board()
+        return
+
+    # --- Stage 3: Calculator Readout ---
     display_var.set(current_input)
     awaiting_second = pending_op is not None and not just_evaluated and first_num is not None and current_input == "0"
     if bonk_warning:
@@ -681,7 +1220,46 @@ def refresh_display():
 
 def press_digit(d):
     global current_input, just_evaluated, last_equation_text, last_visual_op, bonk_warning
+    global bal_solved, frog_landed, frog_solved
     bonk_warning = False
+
+    if current_stage == 1:
+        # Start a fresh guess if the previous entry already solved the puzzle
+        if bal_solved:
+            current_input = "0"
+        if len(current_input) >= 2 and current_input != "0":
+            play_sound(BONK_SOUND)
+            return
+        val_str = d if current_input == "0" else current_input + d
+        if int(val_str) > 20:
+            play_sound(BONK_SOUND)
+            return
+        current_input = val_str
+        play_sound(CLICK_SOUND)
+        speak_text(current_input)
+        _evaluate_balance_live(announce_unbalanced=False)
+        refresh_display()
+        return
+
+    if current_stage == 2:
+        _cancel_frog_anim()
+        if frog_solved:
+            frog_solved = False
+            current_input = "0"
+            equals_btn.config(text="Hop =", font=(ui_font_family, 26, "bold"))
+        if len(current_input) >= 2 and current_input != "0":
+            play_sound(BONK_SOUND)
+            return
+        val_str = d if current_input == "0" else current_input + d
+        if int(val_str) > 20:
+            play_sound(BONK_SOUND)
+            return
+        current_input = val_str
+        frog_landed = None
+        play_sound(CLICK_SOUND)
+        speak_text(current_input)
+        refresh_display()
+        return
 
     if just_evaluated:
         current_input = d
@@ -707,7 +1285,28 @@ def press_digit(d):
 
 def press_backspace():
     global current_input, just_evaluated, last_visual_op, bonk_warning
+    global frog_landed, frog_solved
     bonk_warning = False
+
+    if current_stage == 1:
+        current_input = "0" if len(current_input) <= 1 else current_input[:-1]
+        play_sound(CLEAR_SOUND)
+        speak_text(current_input)
+        _evaluate_balance_live(announce_unbalanced=False)
+        refresh_display()
+        return
+
+    if current_stage == 2:
+        _cancel_frog_anim()
+        current_input = "0" if len(current_input) <= 1 else current_input[:-1]
+        frog_landed = None
+        frog_solved = False
+        equals_btn.config(text="Hop =", font=(ui_font_family, 26, "bold"))
+        play_sound(CLEAR_SOUND)
+        speak_text(current_input)
+        refresh_display()
+        return
+
     if just_evaluated:
         just_evaluated = False
         last_visual_op = None
@@ -722,6 +1321,24 @@ def press_backspace():
 
 def press_clear():
     global first_num, pending_op, current_input, just_evaluated, last_equation_text, last_visual_op, bonk_warning
+    if current_stage == 1:
+        play_sound(CLEAR_SOUND)
+        current_input = "0"
+        speak_text("Clear")
+        _evaluate_balance_live(announce_unbalanced=False)
+        refresh_display()
+        return
+    if current_stage == 2:
+        _cancel_frog_anim()
+        play_sound(CLEAR_SOUND)
+        current_input = "0"
+        globals()["frog_landed"] = None
+        globals()["frog_solved"] = False
+        equals_btn.config(text="Hop =", font=(ui_font_family, 26, "bold"))
+        speak_text("Clear")
+        refresh_display()
+        return
+
     first_num = None
     pending_op = None
     current_input = "0"
@@ -735,7 +1352,25 @@ def press_clear():
 
 def press_operator(op):
     global first_num, pending_op, current_input, just_evaluated, last_equation_text, last_visual_op, bonk_warning
+    global frog_hop_dir, frog_landed, frog_solved
     bonk_warning = False
+
+    if current_stage == 1:
+        return
+
+    if current_stage == 2:
+        _cancel_frog_anim()
+        if op in ("+", "-"):
+            if op == "-" and not state["advanced_mode"]:
+                return
+            frog_hop_dir = op
+            frog_landed = None
+            frog_solved = False
+            equals_btn.config(text="Hop =", font=(ui_font_family, 26, "bold"))
+            play_sound(OP_SOUND)
+            speak_text("plus" if op == "+" else "minus")
+            refresh_display()
+        return
 
     if op in ("*", "/") and not state["advanced_mode"]:
         return
@@ -759,6 +1394,33 @@ def press_operator(op):
 
 def press_equals(silent=False):
     global first_num, pending_op, current_input, just_evaluated, last_equation_text, last_visual_op, bonk_warning
+    global frog_landed, frog_hop_mag, frog_solved, frog_star_awarded, frog_stars
+
+    if current_stage == 1:
+        if bal_solved:
+            play_sound(OP_SOUND)
+            new_balance_puzzle(speak=True)
+            return
+        _evaluate_balance_live(announce_unbalanced=True)
+        refresh_display()
+        return
+
+    if current_stage == 2:
+        if frog_anim_active:
+            return
+        if frog_solved:
+            play_sound(OP_SOUND)
+            new_frog_puzzle(speak=True)
+            return
+        mag = int(current_input)
+        frog_hop_mag = mag
+        delta = -mag if frog_hop_dir == "-" else mag
+        raw_landed = frog_start + delta
+        clamped_end = max(0, min(frog_max, raw_landed))
+        _start_frog_hop_animation(frog_start, clamped_end, raw_landed)
+        return
+
+    # --- Stage 3: Existing Calculator Equals ---
     if pending_op is None or first_num is None:
         return
 
@@ -857,12 +1519,78 @@ def toggle_mode():
 def apply_mode_ui():
     if state["advanced_mode"]:
         mode_btn.config(text="Mode: Advanced", bg="#5e35b1")
+    else:
+        mode_btn.config(text="Mode: Simple", bg="#78909c")
+
+    # Style + and - buttons to reflect whether they are active in the current stage/mode
+    if current_stage == 1:
+        plus_btn.config(bg="#d7cbb0", fg="#8c7d65", activebackground="#d7cbb0")
+        minus_btn.config(bg="#d7cbb0", fg="#8c7d65", activebackground="#d7cbb0")
+    elif current_stage == 2:
+        plus_btn.config(bg="#ff8f00", fg="white", activebackground="#ef6c00")
+        if state["advanced_mode"]:
+            minus_btn.config(bg="#1e88e5", fg="white", activebackground="#1565c0")
+        else:
+            minus_btn.config(bg="#d7cbb0", fg="#8c7d65", activebackground="#d7cbb0")
+    else:
+        plus_btn.config(bg="#ff8f00", fg="white", activebackground="#ef6c00")
+        minus_btn.config(bg="#1e88e5", fg="white", activebackground="#1565c0")
+
+    if current_stage == 3 and state["advanced_mode"]:
         mul_btn.grid(row=2, column=3, sticky="nsew", padx=5, pady=5)
         div_btn.grid(row=3, column=3, sticky="nsew", padx=5, pady=5)
     else:
-        mode_btn.config(text="Mode: Simple", bg="#78909c")
         mul_btn.grid_remove()
         div_btn.grid_remove()
+
+    if current_stage == 1:
+        new_balance_puzzle(speak=False)
+    elif current_stage == 2:
+        new_frog_puzzle(speak=False)
+
+def next_stage_puzzle():
+    play_sound(OP_SOUND)
+    if current_stage == 1:
+        new_balance_puzzle(speak=True)
+    elif current_stage == 2:
+        new_frog_puzzle(speak=True)
+
+def set_stage(stage_num, speak=True):
+    global current_stage, current_input, bonk_warning
+    _cancel_frog_anim()
+    current_stage = stage_num
+    state["stage"] = stage_num
+    save_settings()
+    bonk_warning = False
+
+    stage_colors = {
+        1: ("#ef6c00", "#8d826c"),
+        2: ("#2e7d32", "#8d826c"),
+        3: ("#1565c0", "#8d826c"),
+    }
+    for s_idx, btn in stage_btns.items():
+        active_bg, idle_bg = stage_colors[s_idx]
+        btn.config(bg=active_bg if s_idx == current_stage else idle_bg)
+
+    if current_stage == 1:
+        equals_btn.config(text="Check =", font=(ui_font_family, 24, "bold"))
+        new_puzzle_btn.pack(side=tk.LEFT, padx=6)
+        apply_mode_ui()
+        new_balance_puzzle(speak=speak)
+    elif current_stage == 2:
+        equals_btn.config(text="Hop =", font=(ui_font_family, 26, "bold"))
+        new_puzzle_btn.pack(side=tk.LEFT, padx=6)
+        apply_mode_ui()
+        new_frog_puzzle(speak=speak)
+    else:
+        equals_btn.config(text="=", font=(ui_font_family, 32, "bold"))
+        new_puzzle_btn.pack_forget()
+        current_input = "0"
+        apply_mode_ui()
+        if speak:
+            play_sound(OP_SOUND)
+            speak_text("Calculator")
+        refresh_display()
 
 def toggle_voice():
     state["voice_on"] = not state["voice_on"]
@@ -935,20 +1663,36 @@ root.configure(bg="#e8dec5")
 
 ui_font_family = "DejaVu Sans" if "DejaVu Sans" in tkfont.families() else "Helvetica"
 
-# Top Control Bar (Settings & Quit only — Clear & Equals live on the right keypad)
+# Top Control Bar (Stages 1-3 + Settings & Quit)
 top_bar = tk.Frame(root, bg="#dfd3b8", pady=7)
 top_bar.pack(fill=tk.X)
 
-top_btn_style = {"font": (ui_font_family, 12, "bold"), "fg": "white", "padx": 12, "pady": 4, "bd": 0, "takefocus": 0}
+top_btn_style = {"font": (ui_font_family, 11, "bold"), "fg": "white", "padx": 10, "pady": 4, "bd": 0, "takefocus": 0}
+
+stage_btns = {}
+for s_num, s_label in [(1, "1: Balance"), (2, "2: Frog Hop"), (3, "3: Calculator")]:
+    b = tk.Button(
+        top_bar,
+        text=s_label,
+        command=lambda n=s_num: set_stage(n, speak=True),
+        bg="#8d826c",
+        **top_btn_style,
+    )
+    b.pack(side=tk.LEFT, padx=(8 if s_num == 1 else 3, 3))
+    stage_btns[s_num] = b
+
+new_puzzle_btn = tk.Button(
+    top_bar, text="New Puzzle", command=next_stage_puzzle, bg="#00897b", **top_btn_style
+)
 
 init_shape_name, _ = SHAPES[state["shape_idx"] % len(SHAPES)]
 shape_btn = tk.Button(
     top_bar, text=f"Shape: {init_shape_name}", command=cycle_shape, bg="#2196f3", **top_btn_style
 )
-shape_btn.pack(side=tk.LEFT, padx=10)
+shape_btn.pack(side=tk.LEFT, padx=(10, 4))
 
 voice_btn = tk.Button(top_bar, text="Voice: ON", command=toggle_voice, bg="#00897b", **top_btn_style)
-voice_btn.pack(side=tk.LEFT, padx=6)
+voice_btn.pack(side=tk.LEFT, padx=4)
 
 mode_btn = tk.Button(
     top_bar,
@@ -957,14 +1701,14 @@ mode_btn = tk.Button(
     font=(ui_font_family, 10, "bold"),
     fg="white",
     bg="#78909c",
-    padx=10,
+    padx=8,
     pady=5,
     bd=0,
     takefocus=0,
 )
-mode_btn.pack(side=tk.LEFT, padx=12)
+mode_btn.pack(side=tk.LEFT, padx=4)
 
-tk.Button(top_bar, text="Quit", command=quit_app, bg="#e53935", **top_btn_style).pack(side=tk.RIGHT, padx=10)
+tk.Button(top_bar, text="Quit", command=quit_app, bg="#e53935", **top_btn_style).pack(side=tk.RIGHT, padx=8)
 
 # Main Workspace Split
 main_area = tk.Frame(root, bg="#e8dec5", padx=14, pady=12)
@@ -980,6 +1724,8 @@ board_frame.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
 board = tk.Canvas(board_frame, bg="#fdf6e3", highlightthickness=0)
 board.pack(expand=True, fill=tk.BOTH)
 board.bind("<Configure>", draw_visual_board)
+board.bind("<Button-1>", lambda e: on_board_click(e, 1))
+board.bind("<Button-3>", lambda e: on_board_click(e, -1))
 
 # Right Half: Digital Readout + Oversized 5-Row Keypad
 right_panel = tk.Frame(main_area, bg="#e8dec5")
@@ -1075,7 +1821,7 @@ tk.Button(
     takefocus=0,
 ).grid(row=4, column=0, columnspan=2, sticky="nsew", padx=5, pady=(6, 4))
 
-tk.Button(
+equals_btn = tk.Button(
     keypad,
     text="=",
     command=press_equals,
@@ -1085,7 +1831,8 @@ tk.Button(
     activebackground="#388e3c",
     bd=0,
     takefocus=0,
-).grid(row=4, column=2, columnspan=2, sticky="nsew", padx=5, pady=(6, 4))
+)
+equals_btn.grid(row=4, column=2, columnspan=2, sticky="nsew", padx=5, pady=(6, 4))
 
 # Operator Column (Column 3, Rows 0-3)
 op_font = (ui_font_family, 25, "bold")
@@ -1113,8 +1860,7 @@ div_btn = tk.Button(
 )
 
 apply_voice_ui()
-apply_mode_ui()
 root.bind("<KeyPress>", on_key_press)
-root.after(150, refresh_display)
+root.after(150, lambda: set_stage(current_stage, speak=False))
 
 root.mainloop()
