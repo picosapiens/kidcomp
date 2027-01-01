@@ -332,6 +332,8 @@ DEFAULT_STATE = {
     "saved_long_songs": [],
     "active_long_idx": 0,
     "next_song_num": 2,
+    "mode": "FREE",
+    "comp_page": 0,
 }
 
 def load_settings():
@@ -420,12 +422,13 @@ pitch_hint = None
 
 # Echo Ear-Training Game state
 echo_demo_playing = False
+echo_round_won = False
 echo_progress = []
 echo_misses = 0
 echo_timer_id = None
 
 def _cancel_echo_timer():
-    global echo_timer_id, echo_demo_playing
+    global echo_timer_id, echo_demo_playing, echo_round_won
     if echo_timer_id is not None:
         try:
             root.after_cancel(echo_timer_id)
@@ -433,6 +436,7 @@ def _cancel_echo_timer():
             pass
         echo_timer_id = None
     echo_demo_playing = False
+    echo_round_won = False
 
 # --- Xylophone Bar Strike & Visual Effects ---
 def strike_bar(note_idx, from_loop=False, from_echo_demo=False):
@@ -1065,6 +1069,8 @@ def on_comp_release(event):
 def set_comp_page(p_idx):
     global comp_page
     comp_page = max(0, min(3, p_idx))
+    state["comp_page"] = comp_page
+    save_settings()
     for i, btn in enumerate(comp_page_btns):
         btn.config(
             relief=tk.SUNKEN if i == comp_page else tk.FLAT,
@@ -1657,8 +1663,10 @@ def open_song_gallery():
         ).pack(fill=tk.X)
 
 # --- Mode Switching & Echo Ear-Training Game ---
-def set_mode(new_mode):
+def set_mode(new_mode, speak=True):
     global mode
+    if new_mode not in ("FREE", "COMPOSE", "ECHO"):
+        new_mode = "FREE"
     if new_mode == mode:
         return
     if loop_playing:
@@ -1667,7 +1675,10 @@ def set_mode(new_mode):
         stop_comp_playback()
     _cancel_echo_timer()
     mode = new_mode
-    play_ui_click()
+    state["mode"] = mode
+    save_settings()
+    if speak:
+        play_ui_click()
 
     free_btn.config(relief=tk.FLAT, bd=0, bg="#546e7a")
     comp_btn.config(relief=tk.FLAT, bd=0, bg="#546e7a")
@@ -1682,16 +1693,18 @@ def set_mode(new_mode):
         free_btn.config(relief=tk.SUNKEN, bd=3, bg="#00897b")
         xylo_wrap.pack(fill=tk.BOTH, expand=True, padx=14, pady=(6, 4))
         sequencer_panel.pack(fill=tk.BOTH, expand=True, padx=14, pady=(2, 10))
-        status_lbl.config(text="Free Play! Click or drag across rainbow bars (or press 1–8) and build an 8-beat loop below.")
+        status_lbl.config(text=_default_free_status())
         draw_xylophone()
-        speak_text("Free play!")
+        if speak:
+            speak_text("Free play!")
     elif mode == "COMPOSE":
         comp_btn.config(relief=tk.SUNKEN, bd=3, bg="#1565c0")
         compose_panel.pack(fill=tk.BOTH, expand=True, padx=14, pady=(6, 10))
         refresh_comp_grid_ui()
         songs, idx = _ensure_long_songs()
         status_lbl.config(text=f"Song Maker: {songs[idx].get('badge', '♪')} {songs[idx]['name']} — Click Pages 1–4 or tap Undo anytime.")
-        speak_text("Song maker!")
+        if speak:
+            speak_text("Song maker!")
     else:
         echo_btn.config(relief=tk.SUNKEN, bd=3, bg="#7b1fa2")
         xylo_wrap.pack(fill=tk.BOTH, expand=True, padx=14, pady=(6, 4))
@@ -1766,7 +1779,9 @@ def play_echo_demo():
     play_step(0)
 
 def _handle_echo_player_tap(note_idx):
-    global echo_progress, echo_misses, pitch_hint
+    global echo_progress, echo_misses, pitch_hint, echo_round_won, echo_timer_id
+    if echo_round_won:
+        return
     levels = _active_echo_levels()
     lvl = levels[state.get("echo_level_idx", 0) % len(levels)]
     seq = lvl["seq"]
@@ -1780,14 +1795,25 @@ def _handle_echo_player_tap(note_idx):
         echo_misses = 0
         _refresh_echo_dots()
         if len(echo_progress) == len(seq):
+            echo_round_won = True
             state["stars_earned"] += 1
             save_settings()
             echo_title_lbl.config(text=f"{lvl['name']}   ★ {state['stars_earned']}")
-            play_wav_file(os.path.join(SOUND_DIR, "echo_win.wav"))
             status_lbl.config(text="Wonderful! You played the whole tune!")
-            _spawn_star_celebration()
-            speak_text("Awesome! You copied the tune!")
-            root.after(2300, lambda: start_echo_level(state["echo_level_idx"] + 1, auto_play=True))
+
+            def _celebrate_echo_win():
+                global echo_timer_id
+                if mode != "ECHO" or not echo_round_won:
+                    return
+                play_wav_file(os.path.join(SOUND_DIR, "echo_win.wav"))
+                _spawn_star_celebration()
+                speak_text("Awesome! You copied the tune!")
+                echo_timer_id = root.after(
+                    4000,
+                    lambda: start_echo_level(state["echo_level_idx"] + 1, auto_play=True),
+                )
+
+            echo_timer_id = root.after(650, _celebrate_echo_win)
     else:
         echo_misses += 1
         bar_wobble[note_idx] = 8.0
@@ -1804,7 +1830,7 @@ def _handle_echo_player_tap(note_idx):
         if echo_misses >= 2:
             status_lbl.config(text="Let's listen to the tune again!")
             speak_text("Let's listen again!")
-            root.after(700, play_echo_demo)
+            echo_timer_id = root.after(700, play_echo_demo)
         else:
             status_lbl.config(text=f"Close! Try a {'higher' if expected > note_idx else 'lower'} bar ({direction_txt}).")
 
@@ -2777,7 +2803,12 @@ comp_canvas.bind("<ButtonRelease-1>", on_comp_release)
 
 root.bind_all("<KeyPress>", on_key_press)
 _restore_autosaved_loop()
+saved_page = state.get("comp_page", 0)
 _load_active_long_song()
+set_comp_page(saved_page)
 refresh_loop_grid_ui()
+saved_mode = state.get("mode", "FREE")
+if saved_mode in ("COMPOSE", "ECHO"):
+    set_mode(saved_mode, speak=False)
 root.mainloop()
 
