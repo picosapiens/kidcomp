@@ -14,12 +14,21 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://gnu.org>.
 
-import fcntl
 import os
 import subprocess
 import sys
+import tempfile
 import time
 import tkinter as tk
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+    try:
+        import msvcrt
+    except ImportError:
+        msvcrt = None
 
 try:
     from PIL import Image, ImageTk
@@ -29,7 +38,7 @@ except ImportError:
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ICON_DIR = os.path.join(BASE_DIR, "icons")
-LOCK_FILE = "/tmp/kids-launcher.lock"
+LOCK_FILE = os.path.join(tempfile.gettempdir(), "kids-launcher.lock")
 
 # (Button Label, Icon Base Name, Launch Target, Is Python Script, Muted Tile Color)
 APPS = [
@@ -51,6 +60,46 @@ TEXT_COLOR = "#F4F6F7"
 FULLSCREEN_EXTERNAL_APPS = {"ktuberling", "klettres"}
 GRID_COLS = 4
 ICON_SIZE = 72
+
+
+def _acquire_lock(path):
+    """Acquires a non-blocking cross-platform file lock; returns file handle or None if busy."""
+    fd = open(path, "w")
+    try:
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        if msvcrt is not None:
+            fd.write("1")
+            fd.flush()
+            fd.seek(0)
+            msvcrt.locking(fd.fileno(), msvcrt.LK_NBLCK, 1)
+            return fd
+        return fd
+    except OSError:
+        fd.close()
+        return None
+
+
+def _release_lock(fd, path):
+    if fd is None:
+        return
+    try:
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        elif msvcrt is not None:
+            fd.seek(0)
+            msvcrt.locking(fd.fileno(), msvcrt.LK_UNLCK, 1)
+    except OSError:
+        pass
+    try:
+        fd.close()
+    except OSError:
+        pass
+    try:
+        os.remove(path)
+    except OSError:
+        pass
 
 
 class KidsLauncher:
@@ -160,11 +209,8 @@ class KidsLauncher:
             return
         self.launching = True
 
-        lock_fd = open(LOCK_FILE, "w")
-        try:
-            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            lock_fd.close()
+        lock_fd = _acquire_lock(LOCK_FILE)
+        if lock_fd is None:
             self.launching = False
             return
 
@@ -185,13 +231,7 @@ class KidsLauncher:
         except Exception as e:
             print(f"Failed to launch {cmd}: {e}", file=sys.stderr)
         finally:
-            try:
-                fcntl.flock(lock_fd, fcntl.LOCK_UN)
-                lock_fd.close()
-                os.remove(LOCK_FILE)
-            except OSError:
-                pass
-
+            _release_lock(lock_fd, LOCK_FILE)
             self.launching = False
             self.root.deiconify()
             self.root.attributes("-fullscreen", True)

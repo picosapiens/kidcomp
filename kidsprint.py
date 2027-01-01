@@ -365,8 +365,25 @@ def speak_text(phrase):
                     break
         elif sysname == "Darwin":
             _tts_proc = subprocess.Popen(["say", "-r", "165", phrase], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        elif sysname == "Windows":
+            safe_phrase = phrase.replace("'", "''")
+            ps_script = (
+                "Add-Type -AssemblyName System.Speech; "
+                "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                "$s.Rate = 0; "
+                f"$s.Speak('{safe_phrase}')"
+            )
+            creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            _tts_proc = subprocess.Popen(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=creation_flags,
+            )
     except Exception:
         pass
+
+
 def draw_builtin_shape(shape_id, size=96):
     """Renders crisp cartoon vector stickers for built-in Print Shop shapes."""
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
@@ -441,10 +458,23 @@ def draw_builtin_shape(shape_id, size=96):
 
 
 def load_pil_font(size, bold=True):
-    candidates = [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-    ]
+    sysname = platform.system()
+    if sysname == "Windows":
+        win_fonts = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+        candidates = [
+            os.path.join(win_fonts, "segoeuib.ttf" if bold else "segoeui.ttf"),
+            os.path.join(win_fonts, "arialbd.ttf" if bold else "arial.ttf"),
+        ]
+    elif sysname == "Darwin":
+        candidates = [
+            "/System/Library/Fonts/Supplemental/Arial Bold.ttf" if bold else "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/Library/Fonts/Arial Bold.ttf" if bold else "/Library/Fonts/Arial.ttf",
+        ]
+    else:
+        candidates = [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        ]
     for path in candidates:
         if os.path.exists(path):
             try:
@@ -1307,6 +1337,8 @@ class KidsPrintShopApp:
         self.stage_canvas.bind("<Button-1>", self.on_stage_left_click)
         self.stage_canvas.bind("<Motion>", self.on_stage_motion)
         self.stage_canvas.bind("<Button-3>", self.on_stage_right_click)
+        if platform.system() == "Darwin":
+            self.stage_canvas.bind("<Button-2>", self.on_stage_right_click)
 
         # Row A below canvas: Selected Sticker Action Strip
         act_bar = tk.Frame(stage_wrap, bg="#1E2328", pady=4)

@@ -348,6 +348,28 @@ class KidsStoryApp:
             )
         return None
 
+    def _kill_proc(self, proc):
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None:
+                if platform.system() == "Windows":
+                    creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                    subprocess.run(
+                        ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        creationflags=creation_flags,
+                    )
+                else:
+                    proc.terminate()
+                    proc.wait(timeout=0.4)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
     def speak(self, text, on_done=None, force=False):
         self.stop_speech()
         if not force and not getattr(self, "speech_enabled", True):
@@ -365,7 +387,12 @@ class KidsStoryApp:
         def worker():
             proc = None
             try:
+                if gen != self.speech_gen:
+                    return
                 proc = self._spawn_tts_process(text)
+                if gen != self.speech_gen:
+                    self._kill_proc(proc)
+                    return
                 self.speech_proc = proc
                 if proc is not None:
                     proc.wait()
@@ -374,7 +401,8 @@ class KidsStoryApp:
             except Exception:
                 pass
             finally:
-                self.speech_proc = None
+                if self.speech_proc is proc:
+                    self.speech_proc = None
                 if on_done and gen == self.speech_gen:
                     self.root.after(0, on_done)
 
@@ -382,12 +410,9 @@ class KidsStoryApp:
 
     def stop_speech(self):
         self.speech_gen += 1
-        if self.speech_proc and self.speech_proc.poll() is None:
-            try:
-                self.speech_proc.terminate()
-            except Exception:
-                pass
+        proc = self.speech_proc
         self.speech_proc = None
+        self._kill_proc(proc)
 
     def _get_wav_duration_sec(self, wav_path):
         try:

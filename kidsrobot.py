@@ -1536,6 +1536,8 @@ for i in range(MAX_STEPS):
     )
     sb.grid(row=0, column=i, sticky="nsew", padx=3)
     sb.bind("<Button-3>", lambda e, idx=i: set_insert_slot(idx))
+    if platform.system() == "Darwin":
+        sb.bind("<Button-2>", lambda e, idx=i: set_insert_slot(idx))
     queue_slots.append(sb)
 
 

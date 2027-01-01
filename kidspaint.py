@@ -965,29 +965,140 @@ def ask_parent_math(title_text, on_success):
     entry.bind("<Return>", check)
     tk.Button(gate, text="OK", command=check, bg="#2e7d32", fg="white", font=(ui_font, 12, "bold"), padx=16, pady=6, bd=0).pack(pady=(4, 16))
 
+def _load_paint_pil_font(size):
+    sysname = platform.system()
+    if sysname == "Windows":
+        win_fonts = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+        candidates = [
+            os.path.join(win_fonts, "segoeuib.ttf"),
+            os.path.join(win_fonts, "arialbd.ttf"),
+        ]
+    elif sysname == "Darwin":
+        candidates = [
+            "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+            "/Library/Fonts/Arial Bold.ttf",
+        ]
+    else:
+        candidates = [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        ]
+    for p in candidates:
+        if os.path.exists(p):
+            try:
+                from PIL import ImageFont
+                return ImageFont.truetype(p, size)
+            except Exception:
+                pass
+    from PIL import ImageFont
+    return ImageFont.load_default()
+
+
+def _render_strokes_to_pil(scale=2.0):
+    from PIL import Image, ImageDraw
+    cw = max(200, canvas.winfo_width())
+    ch = max(150, canvas.winfo_height())
+    w, h = int(cw * scale), int(ch * scale)
+    p_idx = settings["paper_idx"] % len(PAPERS)
+    _, paper_bg, _ = PAPERS[p_idx]
+
+    img = Image.new("RGB", (w, h), paper_bg)
+    d = ImageDraw.Draw(img)
+
+    for st in strokes:
+        stype = st.get("type")
+        if stype == "brush":
+            bw = max(1, int(round(st["width"] * scale)))
+            r = bw / 2.0
+            for seg in st["segments"]:
+                x1, y1 = seg["x1"] * scale, seg["y1"] * scale
+                x2, y2 = seg["x2"] * scale, seg["y2"] * scale
+                col = resolve_paint_color(seg["color"], p_idx)
+                if x1 == x2 and y1 == y2:
+                    d.ellipse([x1 - r, y1 - r, x1 + r, y1 + r], fill=col)
+                else:
+                    d.line([(x1, y1), (x2, y2)], fill=col, width=bw)
+                    d.ellipse([x1 - r, y1 - r, x1 + r, y1 + r], fill=col)
+                    d.ellipse([x2 - r, y2 - r, x2 + r, y2 + r], fill=col)
+        elif stype == "stamp":
+            col = resolve_paint_color(st["color"], p_idx)
+            r = max(18 * scale, st["width"] * 1.45 * scale)
+            x, y = st["x"] * scale, st["y"] * scale
+            outline = "#212121" if col != "#212121" else "#ffffff"
+            kind = st["kind"]
+            if kind == "Star":
+                pts = []
+                for i in range(10):
+                    ang = -math.pi / 2 + i * math.pi / 5
+                    rad = r if i % 2 == 0 else r * 0.45
+                    pts.append((x + math.cos(ang) * rad, y + math.sin(ang) * rad))
+                d.polygon(pts, fill=col, outline=outline)
+            elif kind == "Heart":
+                pts = []
+                for i in range(40):
+                    t = (i / 40.0) * 2 * math.pi
+                    hx = 16 * (math.sin(t) ** 3)
+                    hy = -(13 * math.cos(t) - 5 * math.cos(2 * t) - 2 * math.cos(3 * t) - math.cos(4 * t))
+                    pts.append((x + (hx / 16.0) * r, y + (hy / 16.0) * r))
+                d.polygon(pts, fill=col, outline=outline)
+            elif kind == "Smile":
+                d.ellipse([x - r * 0.85, y - r * 0.85, x + r * 0.85, y + r * 0.85], fill=col, outline=outline, width=max(2, int(2 * scale)))
+                eye_r = max(2, r * 0.12)
+                d.ellipse([x - r * 0.35, y - r * 0.32, x - r * 0.35 + eye_r * 2, y - r * 0.32 + eye_r * 2], fill=outline)
+                d.ellipse([x + r * 0.35 - eye_r * 2, y - r * 0.32, x + r * 0.35, y - r * 0.32 + eye_r * 2], fill=outline)
+                d.arc([x - r * 0.45, y - r * 0.15, x + r * 0.45, y + r * 0.48], start=15, end=165, fill=outline, width=max(2, int(2 * scale)))
+            elif kind == "Sun":
+                for i in range(8):
+                    ang = i * math.pi / 4
+                    d.line(
+                        [(x + math.cos(ang) * r * 0.72, y + math.sin(ang) * r * 0.72),
+                         (x + math.cos(ang) * r * 1.15, y + math.sin(ang) * r * 1.15)],
+                        fill=outline,
+                        width=max(2, int(r * 0.22)),
+                    )
+                d.ellipse([x - r * 0.65, y - r * 0.65, x + r * 0.65, y + r * 0.65], fill=col, outline=outline, width=max(2, int(2 * scale)))
+            elif kind == "Flower":
+                for i in range(6):
+                    ang = i * math.pi / 3
+                    px = x + math.cos(ang) * r * 0.56
+                    py = y + math.sin(ang) * r * 0.56
+                    d.ellipse([px - r * 0.36, py - r * 0.36, px + r * 0.36, py + r * 0.36], fill=col, outline=outline, width=1)
+                d.ellipse([x - r * 0.32, y - r * 0.32, x + r * 0.32, y + r * 0.32], fill="#fdd835", outline=outline, width=1)
+            elif kind == "Paw":
+                d.ellipse([x - r * 0.55, y - r * 0.05, x + r * 0.55, y + r * 0.82], fill=col, outline=outline, width=max(2, int(2 * scale)))
+                for ox, oy in ((-0.58, -0.45), (-0.20, -0.78), (0.20, -0.78), (0.58, -0.45)):
+                    d.ellipse(
+                        [x + ox * r - r * 0.24, y + oy * r - r * 0.24, x + ox * r + r * 0.24, y + oy * r + r * 0.24],
+                        fill=col,
+                        outline=outline,
+                        width=1,
+                    )
+        elif stype == "text":
+            col = resolve_paint_color(st["color"], p_idx)
+            px_size = max(12, int(get_text_font_size(st["width"]) * scale))
+            fnt = _load_paint_pil_font(px_size)
+            d.text((st["x"] * scale, st["y"] * scale), st["text"], font=fnt, fill=col, anchor="lm")
+
+    return img
+
+
 def print_drawing():
     finish_active_stroke()
     auto_save_current()
+
     def do_print():
         system = platform.system()
-        ps_path = os.path.join(BASE_DIR, "_print_temp.ps")
+        pdf_path = os.path.join(BASE_DIR, "_print_temp.pdf")
         try:
-            canvas.postscript(file=ps_path, colormode="color")
-            if system == "Linux" and shutil.which("lp"):
-                subprocess.Popen(["lp", ps_path], stderr=subprocess.DEVNULL)
-            elif system == "Darwin":
-                subprocess.Popen(["lp", ps_path], stderr=subprocess.DEVNULL)
+            img = _render_strokes_to_pil(scale=2.0)
+            img.save(pdf_path, "PDF", resolution=150.0)
+            if system in ("Linux", "Darwin") and shutil.which("lp"):
+                subprocess.Popen(["lp", pdf_path], stderr=subprocess.DEVNULL)
             elif system == "Windows":
-                # Render clean raster copy for Windows default print handler
-                png_path = os.path.join(BASE_DIR, "_print_temp.png")
-                try:
-                    from PIL import Image
-                    Image.open(ps_path).save(png_path, "PNG")
-                    os.startfile(png_path, "print")
-                except Exception:
-                    os.startfile(ps_path, "print")
+                os.startfile(pdf_path, "print")
         except Exception:
             pass
+
     ask_parent_math("Parent Print Check", do_print)
 
 # --- Scrollable Gallery Window (Click Preview Directly to Open) ---
@@ -1575,6 +1686,8 @@ canvas.pack(fill=tk.BOTH, expand=True)
 
 canvas.bind("<ButtonPress-1>", on_press)
 canvas.bind("<ButtonPress-3>", on_right_click)
+if platform.system() == "Darwin":
+    canvas.bind("<ButtonPress-2>", on_right_click)
 canvas.bind("<Motion>", on_move)
 canvas.bind("<Leave>", on_leave)
 root.bind("<KeyPress-Shift_L>", lambda _e: on_shift_change(True))

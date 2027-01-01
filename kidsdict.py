@@ -289,69 +289,38 @@ def cleanup_processes():
 
 atexit.register(cleanup_processes)
 
+def find_kiwix_binary():
+    exe_name = "kiwix-serve.exe" if platform.system() == "Windows" else "kiwix-serve"
+    local_bin = os.path.join(BASE_DIR, exe_name)
+    if os.path.isfile(local_bin):
+        return local_bin
+    return shutil.which("kiwix-serve")
+
 
 def start_kiwix_server(zim_file):
     global kiwix_proc, zim_prefix
-    cmd = ["kiwix-serve", "--address", KIWIX_HOST, "--port", str(KIWIX_PORT), zim_file]
+    kiwix_bin = find_kiwix_binary()
+    if not kiwix_bin:
+        sysname = platform.system()
+        if sysname == "Windows":
+            hint = f"Download kiwix-tools for Windows and place kiwix-serve.exe in:\n{BASE_DIR}"
+        elif sysname == "Darwin":
+            hint = "Install it in Terminal with:\n\nbrew install kiwix-tools"
+        else:
+            hint = "Install it in a terminal with:\n\nsudo apt install kiwix-tools"
+        return False, f"kiwix-serve was not found.\n\n{hint}"
+
+    cmd = [kiwix_bin, "--address", KIWIX_HOST, "--port", str(KIWIX_PORT), zim_file]
+    creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if platform.system() == "Windows" else 0
     try:
         kiwix_proc = subprocess.Popen(
-            cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=creation_flags,
         )
-    except FileNotFoundError:
-        return False, "kiwix-serve was not found. Install kiwix-tools first."
     except Exception as e:
         return False, f"Could not launch kiwix-serve: {e}"
-
-    deadline = time.time() + 10.0
-    while time.time() < deadline:
-        if kiwix_proc.poll() is not None:
-            return False, "kiwix-serve exited unexpectedly."
-        try:
-            with urllib.request.urlopen(KIWIX_BASE_URL + "/", timeout=0.6) as resp:
-                html = resp.read().decode("utf-8", errors="ignore")
-                base_name = os.path.splitext(os.path.basename(zim_file))[0]
-                prefix_candidates = []
-
-                for m in re.finditer(r'href="(/[^"#?]+)"', html):
-                    p = m.group(1)
-                    if p.startswith("/viewer#"):
-                        vname = p.split("#", 1)[1].split("/", 1)[0]
-                        if vname:
-                            prefix_candidates.extend([f"/content/{vname}", f"/{vname}"])
-                    else:
-                        seg = "/" + p.strip("/").split("/")[0]
-                        if seg not in ("/", "/skin", "/catch", "/search", "/suggest", "/catalog", "/viewer"):
-                            prefix_candidates.append(seg)
-
-                prefix_candidates.extend([
-                    "/wiktionary_en-simple",
-                    "/content/wiktionary_en-simple",
-                    "/wiktionary_en",
-                    "/content/wiktionary_en",
-                    f"/{base_name}",
-                    f"/content/{base_name}",
-                ])
-
-                seen = set()
-                for cand in prefix_candidates:
-                    if cand in seen:
-                        continue
-                    seen.add(cand)
-                    for probe in ("apple", "A/apple", "water", "A/water", "Main_Page", "A/Main_Page"):
-                        try:
-                            with urllib.request.urlopen(f"{KIWIX_BASE_URL}{cand}/{probe}", timeout=0.5) as r2:
-                                if r2.status == 200:
-                                    zim_prefix = cand
-                                    return True, "Ready"
-                        except Exception:
-                            pass
-
-                zim_prefix = "/wiktionary_en-simple"
-                return True, "Ready"
-        except Exception:
-            time.sleep(0.05)
-
-    return False, "Timed out waiting for kiwix-serve to start."
 
 
 # --- Persistence (dict_settings.json) ---
@@ -1089,7 +1058,7 @@ def refresh_candidate_buttons(typed_text=""):
         tk.Label(
             cand_grid,
             text="Keep typing letters to see word guesses!",
-            font=("DejaVu Sans", 13),
+            font=(UI_FONT, 13),
             bg=BG_SUBBAR,
             fg=FG_MUTED,
         ).pack(expand=True)
@@ -1107,7 +1076,7 @@ def refresh_candidate_buttons(typed_text=""):
         btn = tk.Button(
             cand_grid,
             text=word_lbl,
-            font=("DejaVu Sans", 15, "bold"),
+            font=(UI_FONT, 15, "bold"),
             bg=bg_col,
             fg=FG_INK,
             activebackground="#ffe082",
@@ -1152,7 +1121,7 @@ def render_related_word_pills(related_list):
         btn = tk.Button(
             related_strip,
             text=w,
-            font=("DejaVu Sans", 11, "bold"),
+            font=(UI_FONT, 11, "bold"),
             bg=BG_PAPER,
             fg=FG_INK,
             activebackground="#ffe082",
@@ -1173,7 +1142,7 @@ def render_related_word_pills(related_list):
         tk.Label(
             related_strip,
             text="Type any word on the left to hear & read its meaning!",
-            font=("DejaVu Sans", 10),
+            font=(UI_FONT, 10),
             bg=BG_SUBBAR,
             fg=FG_MUTED,
         ).pack(side=tk.LEFT, padx=6)
@@ -1451,6 +1420,11 @@ def on_quit():
 
 # --- Main Window Setup (1024x600 Fullscreen) ---
 root = tk.Tk()
+UI_FONT = (
+    "DejaVu Sans"
+    if "DejaVu Sans" in tkfont.families()
+    else ("Segoe UI" if platform.system() == "Windows" else "Helvetica")
+)
 root.title("Kids Talking Dictionary")
 root.geometry("1024x600")
 root.attributes("-fullscreen", True)
@@ -1462,7 +1436,7 @@ top_bar = tk.Frame(root, bg=BG_TOPBAR, pady=6)
 top_bar.pack(fill=tk.X)
 
 btn_cfg = {
-    "font": ("DejaVu Sans", 11, "bold"),
+    "font": (UI_FONT, 11, "bold"),
     "fg": "white",
     "padx": 12,
     "pady": 4,
@@ -1483,7 +1457,7 @@ surprise_btn.pack(side=tk.LEFT, padx=6)
 tk.Label(
     top_bar,
     text="Kids Talking Dictionary",
-    font=("DejaVu Sans", 15, "bold"),
+    font=(UI_FONT, 15, "bold"),
     bg=BG_TOPBAR,
     fg=FG_INK,
 ).pack(side=tk.LEFT, expand=True)
@@ -1509,7 +1483,7 @@ type_box_frame.pack(fill=tk.X)
 tk.Label(
     type_box_frame,
     text="Type a Word:",
-    font=("DejaVu Sans", 11, "bold"),
+    font=(UI_FONT, 11, "bold"),
     bg=BG_PAPER,
     fg=FG_MUTED,
     anchor="w",
@@ -1522,7 +1496,7 @@ clear_btn = tk.Button(
     entry_row,
     text="Clear",
     command=clear_typing_box,
-    font=("DejaVu Sans", 11, "bold"),
+    font=(UI_FONT, 11, "bold"),
     bg="#e53935",
     fg="white",
     padx=10,
@@ -1539,7 +1513,7 @@ bksp_btn = tk.Button(
     entry_row,
     text="\u232b",
     command=backspace_typing_box,
-    font=("DejaVu Sans", 14, "bold"),
+    font=(UI_FONT, 14, "bold"),
     bg="#ff9800",
     fg="white",
     padx=10,
@@ -1554,7 +1528,7 @@ bksp_btn.bind("<Leave>", lambda e: cancel_hover_speech())
 
 type_entry = tk.Entry(
     entry_row,
-    font=("DejaVu Sans", 22, "bold"),
+    font=(UI_FONT, 22, "bold"),
     bg="#fffdf7",
     fg=FG_INK,
     width=10,
@@ -1570,7 +1544,7 @@ type_entry.bind("<Return>", on_entry_return)
 cand_header = tk.Label(
     left_pane,
     text="Point to Hear • Tap to Read:",
-    font=("DejaVu Sans", 11, "bold"),
+    font=(UI_FONT, 11, "bold"),
     bg=BG_SUBBAR,
     fg=FG_MUTED,
     pady=5,
@@ -1590,7 +1564,7 @@ word_header.pack(fill=tk.X)
 headword_lbl = tk.Label(
     word_header,
     text="Welcome!",
-    font=("DejaVu Sans", 22, "bold"),
+    font=(UI_FONT, 22, "bold"),
     bg=BG_PAPER,
     fg=FG_INK,
     anchor="w",
@@ -1601,7 +1575,7 @@ say_word_btn = tk.Button(
     word_header,
     text="Say Word",
     command=lambda: speak_phrase(headword_lbl.cget("text"), speed=135),
-    font=("DejaVu Sans", 11, "bold"),
+    font=(UI_FONT, 11, "bold"),
     bg="#2196f3",
     fg="white",
     padx=10,
@@ -1616,7 +1590,7 @@ slow_word_btn = tk.Button(
     word_header,
     text="\u25d4 Slow",
     command=lambda: speak_phrase(headword_lbl.cget("text"), speed=95),
-    font=("DejaVu Sans", 11, "bold"),
+    font=(UI_FONT, 11, "bold"),
     bg="#00897b",
     fg="white",
     padx=10,
@@ -1631,7 +1605,7 @@ read_def_btn = tk.Button(
     word_header,
     text="Read",
     command=toggle_read_stop,
-    font=("DejaVu Sans", 11, "bold"),
+    font=(UI_FONT, 11, "bold"),
     bg="#ff9800",
     fg="white",
     padx=12,
@@ -1649,7 +1623,7 @@ related_footer.pack(side=tk.BOTTOM, fill=tk.X, pady=(6, 0))
 tk.Label(
     related_footer,
     text="Related:",
-    font=("DejaVu Sans", 10, "bold"),
+    font=(UI_FONT, 10, "bold"),
     bg=BG_SUBBAR,
     fg=FG_MUTED,
 ).pack(side=tk.LEFT, padx=(2, 6))
@@ -1666,7 +1640,7 @@ def_scroll.pack(side=tk.RIGHT, fill=tk.Y)
 
 def_text = tk.Text(
     def_container,
-    font=("DejaVu Sans", 18),
+    font=(UI_FONT, 18),
     bg=BG_PAPER,
     fg=FG_INK,
     wrap=tk.WORD,
@@ -1684,12 +1658,14 @@ def_text = tk.Text(
 def_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 def_scroll.config(command=def_text.yview)
 def_text.bind("<Button-3>", on_definition_right_click)
+if platform.system() == "Darwin":
+    def_text.bind("<Button-2>", on_definition_right_click)
 
 # Formatting & Karaoke Highlight Tags
-def_text.tag_configure("pos_header", font=("DejaVu Sans", 13, "bold"), foreground="#e65100")
-def_text.tag_configure("num_bullet", font=("DejaVu Sans", 17, "bold"), foreground="#6b5b41")
-def_text.tag_configure("example_label", font=("DejaVu Sans", 15, "italic"), foreground="#6b5b41")
-def_text.tag_configure("example_body", font=("DejaVu Sans", 17, "italic"), foreground="#3e3526")
+def_text.tag_configure("pos_header", font=(UI_FONT, 13, "bold"), foreground="#e65100")
+def_text.tag_configure("num_bullet", font=(UI_FONT, 17, "bold"), foreground="#6b5b41")
+def_text.tag_configure("example_label", font=(UI_FONT, 15, "italic"), foreground="#6b5b41")
+def_text.tag_configure("example_body", font=(UI_FONT, 17, "italic"), foreground="#3e3526")
 def_text.tag_configure("active_sentence", background="#fff59d")
 def_text.tag_configure("active_word", background="#ffb300", foreground="#000000")
 def_text.tag_raise("active_word", "active_sentence")
