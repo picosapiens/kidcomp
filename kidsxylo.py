@@ -25,28 +25,35 @@ import subprocess
 import tkinter as tk
 import tkinter.font as tkfont
 import wave
+import tkinter.filedialog as filedialog
+from PIL import Image, ImageDraw, ImageFont, ImageTk
 
 # --- Paths & Configuration ---
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SOUND_DIR = os.path.join(BASE_DIR, "sounds_xylo")
 SETTINGS_FILE = os.path.join(BASE_DIR, "xylo_settings.json")
+EXPORT_DIR = os.path.join(BASE_DIR, "xylo_cards")
+os.makedirs(EXPORT_DIR, exist_ok=True)
 
 os.makedirs(SOUND_DIR, exist_ok=True)
 
-# C-Major Pentatonic Scale (8 harmonious notes: C4 D4 E4 G4 A4 C5 D5 E5)
+# C-Major Diatonic Scale (8 notes matching Magic Touch Piano: C4 D4 E4 F4 G4 A4 B4 C5)
 NOTES = [
     {"id": 0, "name": "C",  "icon": "\u2605", "freq": 261.63, "color": "#e53935", "hi": "#ff8a80", "key": "1", "alt": "a"},
     {"id": 1, "name": "D",  "icon": "\u25b2", "freq": 293.66, "color": "#fb8c00", "hi": "#ffcc80", "key": "2", "alt": "s"},
     {"id": 2, "name": "E",  "icon": "\u25cf", "freq": 329.63, "color": "#fdd835", "hi": "#fff59d", "key": "3", "alt": "d"},
-    {"id": 3, "name": "G",  "icon": "\u25c6", "freq": 392.00, "color": "#43a047", "hi": "#a5d6a7", "key": "4", "alt": "f"},
-    {"id": 4, "name": "A",  "icon": "\u2665", "freq": 440.00, "color": "#00897b", "hi": "#80cbc4", "key": "5", "alt": "g"},
-    {"id": 5, "name": "C'", "icon": "\u2600", "freq": 523.25, "color": "#1e88e5", "hi": "#90caf9", "key": "6", "alt": "h"},
-    {"id": 6, "name": "D'", "icon": "\u273f", "freq": 587.33, "color": "#5e35b1", "hi": "#b39ddb", "key": "7", "alt": "j"},
-    {"id": 7, "name": "E'", "icon": "\u266a", "freq": 659.25, "color": "#d81b60", "hi": "#f48fb1", "key": "8", "alt": "k"},
+    {"id": 3, "name": "F",  "icon": "\u25c6", "freq": 349.23, "color": "#43a047", "hi": "#a5d6a7", "key": "4", "alt": "f"},
+    {"id": 4, "name": "G",  "icon": "\u2665", "freq": 392.00, "color": "#29b6f6", "hi": "#81d4fa", "key": "5", "alt": "g"},
+    {"id": 5, "name": "A",  "icon": "\u2600", "freq": 440.00, "color": "#1e40af", "hi": "#93c5fd", "key": "6", "alt": "h"},
+    {"id": 6, "name": "B",  "icon": "\u273f", "freq": 493.88, "color": "#7e57c2", "hi": "#b39ddb", "key": "7", "alt": "j"},
+    {"id": 7, "name": "C'", "icon": "\u266a", "freq": 523.25, "color": "#e53935", "hi": "#ff8a80", "key": "8", "alt": "k"},
 ]
 
-# Display order for the 8-beat loop grid: High E' at top -> Low C at bottom, Tap at row 8
-GRID_ROW_ORDER = [7, 6, 5, 4, 3, 2, 1, 0, 8]
+# Bars locked when Scale is in Simple (Pentatonic) mode: 3 = F, 6 = B
+LOCKED_IN_SIMPLE = {3, 6}
+
+# Display order for the 8-beat loop grid: High C' at top -> Low C at bottom, Tap at row 8
+GRID_ROW_ORDER = [7, 6, 5, 4, 3, 2, 1, 0]
 
 INSTRUMENTS = ("WOOD", "BELL", "FLUTE")
 INSTRUMENT_LABELS = {
@@ -63,41 +70,37 @@ TEMPOS = [
 
 NUM_BEATS = 8
 
-# Starter 8-beat recognizable children's tunes (0=C, 1=D, 2=E, 3=G, 4=A, 5=C', 8=Tap)
+# Starter 8-beat recognizable children's tunes (0=C, 1=D, 2=E, 3=F, 4=G, 5=A, 6=B, 7=C', 8=Tap)
+# Starter 8-beat recognizable children's tunes (0=C, 1=D, 2=E, 3=F, 4=G, 5=A, 6=B, 7=C')
 PRESET_LOOPS = [
     {
         "name": "Twinkle Twinkle",
         "cells": [
-            (0, 0), (0, 1), (3, 2), (3, 3), (4, 4), (4, 5), (3, 6),
-            (8, 0), (8, 2), (8, 4), (8, 6),
+            (0, 0), (0, 1), (4, 2), (4, 3), (5, 4), (5, 5), (4, 6),
         ],
     },
     {
         "name": "Mary's Lamb",
         "cells": [
             (2, 0), (1, 1), (0, 2), (1, 3), (2, 4), (2, 5), (2, 6),
-            (8, 0), (8, 2), (8, 4), (8, 6),
         ],
     },
     {
         "name": "Old MacDonald",
         "cells": [
-            (5, 0), (5, 1), (5, 2), (3, 3), (4, 4), (4, 5), (3, 6),
-            (8, 0), (8, 2), (8, 4), (8, 6),
+            (7, 0), (7, 1), (7, 2), (4, 3), (5, 4), (5, 5), (4, 6),
         ],
     },
     {
         "name": "Rain Rain Go Away",
         "cells": [
-            (3, 0), (2, 1), (3, 2), (3, 3), (2, 4), (3, 5), (4, 6), (3, 7),
-            (8, 0), (8, 4),
+            (4, 0), (2, 1), (4, 2), (4, 3), (2, 4), (4, 5), (5, 6), (4, 7),
         ],
     },
     {
         "name": "London Bridge",
         "cells": [
-            (3, 0), (4, 1), (3, 2), (2, 3), (1, 4), (2, 5), (3, 6),
-            (8, 0), (8, 2), (8, 4), (8, 6),
+            (4, 0), (5, 1), (4, 2), (3, 3), (2, 4), (3, 5), (4, 6),
         ],
     },
 ]
@@ -107,11 +110,11 @@ ECHO_LEVELS = [
     {"name": "Level 1: Stepping Up",     "seq": [0, 1, 2]},
     {"name": "Level 2: Stepping Down",   "seq": [2, 1, 0]},
     {"name": "Level 3: Skip & Hop",      "seq": [0, 2, 4]},
-    {"name": "Level 4: High & Low",      "seq": [0, 5, 0]},
+    {"name": "Level 4: High & Low",      "seq": [0, 7, 0]},
     {"name": "Level 5: Four-Note Song",  "seq": [0, 1, 2, 4]},
-    {"name": "Level 6: Rainbow Climb",   "seq": [0, 2, 3, 5]},
-    {"name": "Level 7: Bell Chime",      "seq": [5, 4, 2, 0]},
-    {"name": "Level 8: Five-Note Tune",  "seq": [0, 2, 4, 5, 7]},
+    {"name": "Level 6: Rainbow Climb",   "seq": [0, 2, 4, 7]},
+    {"name": "Level 7: Major Scale Up",  "seq": [0, 1, 2, 3, 4, 5]},
+    {"name": "Level 8: Full Octave",     "seq": [0, 2, 4, 5, 6, 7]},
 ]
 
 # --- Pure-Python Sound Synthesis (.wav) ---
@@ -319,6 +322,7 @@ def speak_text(phrase, speed="155", pitch="62"):
 # --- Settings Persistence ---
 DEFAULT_STATE = {
     "voice_on": True,
+    "simple_mode": True,
     "instrument": "WOOD",
     "tempo_idx": 1,
     "echo_level_idx": 0,
@@ -351,18 +355,24 @@ def save_settings():
 
 state = load_settings()
 
+def is_simple_mode():
+    return bool(state.get("simple_mode", True))
+
+def is_note_locked(note_idx):
+    return is_simple_mode() and (note_idx in LOCKED_IN_SIMPLE)
+
 # --- Runtime State ---
 mode = "FREE"               # "FREE", "COMPOSE", or "ECHO"
 loop_playing = False
 current_beat = -1
 loop_timer_id = None
 
-# Indexed by logical note_id (0..7 = notes C..E', 8 = soft beat tap) x 8 columns (beats 0..7)
-loop_grid = [[False for _ in range(NUM_BEATS)] for _ in range(9)]
+# Indexed by logical note_id (0..7 = notes C..E') x 8 columns (beats 0..7)
+loop_grid = [[False for _ in range(NUM_BEATS)] for _ in range(8)]
 
 COMP_BEATS = 32
 COMP_PAGE_SIZE = 8
-comp_grid = [[False for _ in range(COMP_BEATS)] for _ in range(9)]
+comp_grid = [[False for _ in range(COMP_BEATS)] for _ in range(8)]
 comp_page = 0               # 0..3 (Pages 1..4)
 comp_playing = False
 comp_beat = -1
@@ -376,10 +386,14 @@ FULL_SONG_PRESETS = [
         "name": "Twinkle Twinkle (Full)",
         "badge": 0,
         "cells": [
-            (0, 0), (0, 1), (3, 2), (3, 3), (4, 4), (4, 5), (3, 6),
-            (2, 8), (2, 9), (1, 10), (1, 11), (0, 12), (0, 13), (0, 14),
-            (3, 16), (3, 17), (2, 18), (2, 19), (1, 20), (1, 21), (1, 22),
-            (3, 24), (3, 25), (2, 26), (2, 27), (1, 28), (1, 29), (0, 30),
+            # Page 1: C C G G A A G (rest)
+            (0, 0), (0, 1), (4, 2), (4, 3), (5, 4), (5, 5), (4, 6),
+            # Page 2: F F E E D D C (rest)
+            (3, 8), (3, 9), (2, 10), (2, 11), (1, 12), (1, 13), (0, 14),
+            # Page 3: G G F F E E D (rest)
+            (4, 16), (4, 17), (3, 18), (3, 19), (2, 20), (2, 21), (1, 22),
+            # Page 4: G G F F E E D (rest) -> ends on C (beat 30)
+            (4, 24), (4, 25), (3, 26), (3, 27), (2, 28), (2, 29), (0, 30),
         ],
     },
     {
@@ -387,7 +401,7 @@ FULL_SONG_PRESETS = [
         "badge": 2,
         "cells": [
             (2, 0), (1, 1), (0, 2), (1, 3), (2, 4), (2, 5), (2, 6),
-            (1, 8), (1, 9), (1, 10), (2, 12), (3, 13), (3, 14),
+            (1, 8), (1, 9), (1, 10), (2, 12), (4, 13), (4, 14),
             (2, 16), (1, 17), (0, 18), (1, 19), (2, 20), (2, 21), (2, 22),
             (2, 24), (1, 25), (1, 26), (2, 27), (1, 28), (0, 29),
         ],
@@ -424,6 +438,11 @@ def _cancel_echo_timer():
 def strike_bar(note_idx, from_loop=False, from_echo_demo=False):
     if not (0 <= note_idx < 8):
         return
+    if not from_loop and not from_echo_demo and is_note_locked(note_idx):
+        bar_wobble[note_idx] = 5.0
+        _ensure_anim_running()
+        return
+
     play_note_sound(note_idx)
     bar_press[note_idx] = 1.0
     mallet_state["bar"] = note_idx
@@ -544,9 +563,10 @@ def draw_xylophone(event=None):
     )
 
     for idx, note in enumerate(NOTES):
+        locked = is_note_locked(idx)
         cx = _get_bar_center_x(idx, w) + bar_wobble[idx]
-        press_dy = bar_press[idx] * 7.0
-        is_hovered = (idx == hovered_bar and not echo_demo_playing)
+        press_dy = 0.0 if locked else bar_press[idx] * 7.0
+        is_hovered = (idx == hovered_bar and not echo_demo_playing and not locked)
 
         frac = idx / 7.0
         bar_h = h * (0.80 - 0.26 * frac)
@@ -559,7 +579,7 @@ def draw_xylophone(event=None):
 
         xylo_canvas.create_rectangle(
             x0 + 3, y0 + 5 - press_dy * 0.4, x1 + 3, y1 + 5 - press_dy * 0.4,
-            fill="#c5b89a", outline=""
+            fill="#d6ccb5" if locked else "#c5b89a", outline=""
         )
 
         if is_hovered:
@@ -568,14 +588,24 @@ def draw_xylophone(event=None):
                 fill="#fffde7", outline="#ffb300", width=2
             )
 
-        fill_col = note["hi"] if (bar_press[idx] > 0.35 or is_hovered) else note["color"]
-        border_col = "#ffd54f" if is_hovered else "#2b2b2b"
+        if locked:
+            fill_col = "#b0bec5"
+            border_col = "#78909c"
+        else:
+            fill_col = note["hi"] if (bar_press[idx] > 0.35 or is_hovered) else note["color"]
+            border_col = "#ffd54f" if is_hovered else "#2b2b2b"
+
         xylo_canvas.create_rectangle(
             x0, y0, x1, y1,
             fill=fill_col, outline=border_col, width=3
         )
 
-        if inst == "WOOD":
+        if locked:
+            xylo_canvas.create_rectangle(
+                x0 + 2, y0 + 2, x1 - 2, y1 - 2,
+                fill="#eceff1", stipple="gray50", outline=""
+            )
+        elif inst == "WOOD":
             for gx in (cx - bar_w * 0.22, cx + bar_w * 0.20):
                 xylo_canvas.create_line(gx, y0 + 16, gx, y1 - 16, fill=note["hi"], width=1, dash=(6, 4))
         elif inst == "BELL":
@@ -590,29 +620,51 @@ def draw_xylophone(event=None):
             )
 
         pin_r = 4
+        pin_fill = "#cfd8dc" if locked else "#eceff1"
+        pin_out = "#78909c" if locked else "#37474f"
         if inst != "FLUTE":
-            xylo_canvas.create_oval(cx - pin_r, y0 + 18 - pin_r, cx + pin_r, y0 + 18 + pin_r, fill="#eceff1", outline="#37474f", width=2)
-        xylo_canvas.create_oval(cx - pin_r, y1 - 18 - pin_r, cx + pin_r, y1 - 18 + pin_r, fill="#eceff1", outline="#37474f", width=2)
+            xylo_canvas.create_oval(cx - pin_r, y0 + 18 - pin_r, cx + pin_r, y0 + 18 + pin_r, fill=pin_fill, outline=pin_out, width=2)
+        xylo_canvas.create_oval(cx - pin_r, y1 - 18 - pin_r, cx + pin_r, y1 - 18 + pin_r, fill=pin_fill, outline=pin_out, width=2)
 
         mid_y = (y0 + y1) / 2.0
-        xylo_canvas.create_text(
-            cx, mid_y - 26,
-            text=note["icon"],
-            font=(ui_font, 22, "bold"),
-            fill="#fffde7",
-        )
-        xylo_canvas.create_text(
-            cx, mid_y + 4,
-            text=note["name"],
-            font=(ui_font, 18, "bold"),
-            fill="white",
-        )
-        xylo_canvas.create_text(
-            cx, mid_y + 26,
-            text=f"[{note['key']}]",
-            font=(ui_font, 10, "bold"),
-            fill="#fffde7",
-        )
+        if locked:
+            xylo_canvas.create_text(
+                cx, mid_y - 24,
+                text="🔒",
+                font=(ui_font, 16, "bold"),
+                fill="#455a64",
+            )
+            xylo_canvas.create_text(
+                cx, mid_y + 4,
+                text=note["name"],
+                font=(ui_font, 17, "bold"),
+                fill="#455a64",
+            )
+            xylo_canvas.create_text(
+                cx, mid_y + 25,
+                text="LOCKED",
+                font=(ui_font, 8, "bold"),
+                fill="#546e7a",
+            )
+        else:
+            xylo_canvas.create_text(
+                cx, mid_y - 26,
+                text=note["icon"],
+                font=(ui_font, 22, "bold"),
+                fill="#fffde7",
+            )
+            xylo_canvas.create_text(
+                cx, mid_y + 4,
+                text=note["name"],
+                font=(ui_font, 18, "bold"),
+                fill="white",
+            )
+            xylo_canvas.create_text(
+                cx, mid_y + 26,
+                text=f"[{note['key']}]",
+                font=(ui_font, 10, "bold"),
+                fill="#fffde7",
+            )
 
     if mode == "ECHO":
         banner_txt = "\u266b LISTEN..." if echo_demo_playing else "\u25b6 YOUR TURN!"
@@ -772,7 +824,10 @@ def _seq_cell_at(x, y):
     col = int((x - label_w) // ((w - label_w) / NUM_BEATS))
     disp_row = int((y - head_h) // ((h - head_h) / len(GRID_ROW_ORDER)))
     if 0 <= col < NUM_BEATS and 0 <= disp_row < len(GRID_ROW_ORDER):
-        return (GRID_ROW_ORDER[disp_row], col)
+        note_id = GRID_ROW_ORDER[disp_row]
+        if note_id < 8 and is_note_locked(note_id):
+            return None
+        return (note_id, col)
     return None
 
 def on_seq_press(event):
@@ -789,8 +844,6 @@ def on_seq_press(event):
     if new_val:
         if r < 8:
             strike_bar(r, from_loop=True)
-        else:
-            play_beat_tap()
     else:
         play_ui_click()
     refresh_loop_grid_ui()
@@ -810,8 +863,6 @@ def on_seq_drag(event):
         if seq_drag_state:
             if r < 8:
                 strike_bar(r, from_loop=True)
-            else:
-                play_beat_tap()
         refresh_loop_grid_ui()
     _autosave_loop()
 
@@ -857,28 +908,22 @@ def refresh_loop_grid_ui(event=None):
         y0 = head_h + disp_row * row_h
         y1 = y0 + row_h
         cy = (y0 + y1) / 2.0
-        base_col = NOTES[note_id]["color"] if note_id < 8 else "#6d4c41"
+        locked = (note_id < 8 and is_note_locked(note_id))
+        base_col = "#90a4ae" if locked else (NOTES[note_id]["color"] if note_id < 8 else "#6d4c41")
 
         seq_canvas.create_rectangle(0, y0, label_w, y1, fill=base_col, outline="#c5b89a", width=1)
         if note_id < 8:
             seq_canvas.create_text(
                 24, cy,
-                text=NOTES[note_id]["icon"],
-                font=(ui_font, 14, "bold"),
-                fill="#fffde7",
+                text="🔒" if locked else NOTES[note_id]["icon"],
+                font=(ui_font, 12 if locked else 14, "bold"),
+                fill="#eceff1" if locked else "#fffde7",
             )
             seq_canvas.create_text(
                 56, cy,
                 text=NOTES[note_id]["name"],
                 font=(ui_font, 10, "bold"),
-                fill="white",
-            )
-        else:
-            seq_canvas.create_text(
-                label_w / 2.0, cy,
-                text="\u25ce Tap",
-                font=(ui_font, 11, "bold"),
-                fill="white",
+                fill="#eceff1" if locked else "white",
             )
 
         for c in range(NUM_BEATS):
@@ -888,7 +933,9 @@ def refresh_loop_grid_ui(event=None):
             active = loop_grid[note_id][c]
             is_ph = (loop_playing and c == current_beat)
 
-            if is_ph:
+            if locked:
+                cell_bg = "#cfd8dc"
+            elif is_ph:
                 cell_bg = "#fff59d"
             else:
                 cell_bg = "#fdf6e3" if c % 2 == 0 else "#f3e8ce"
@@ -896,12 +943,12 @@ def refresh_loop_grid_ui(event=None):
             seq_canvas.create_rectangle(x0, y0, x1, y1, fill=cell_bg, outline="#d7cbb0", width=1)
 
             if active:
-                pill_col = "#fdd835" if is_ph else base_col
-                out_col = "#212121" if is_ph else "#fffde7"
+                pill_col = "#90a4ae" if locked else ("#fdd835" if is_ph else base_col)
+                out_col = "#546e7a" if locked else ("#212121" if is_ph else "#fffde7")
                 rx = min(col_w * 0.36, row_h * 0.40)
                 ry = row_h * 0.36
                 seq_canvas.create_oval(cx - rx, cy - ry, cx + rx, cy + ry, fill=pill_col, outline=out_col, width=2)
-            else:
+            elif not locked:
                 seq_canvas.create_oval(cx - 2.5, cy - 2.5, cx + 2.5, cy + 2.5, fill="#b8a88a", outline="")
 
 def _step_loop_beat():
@@ -921,21 +968,19 @@ def _step_loop_beat():
     for r in range(8):
         if loop_grid[r][current_beat]:
             strike_bar(r, from_loop=True)
-    if loop_grid[8][current_beat]:
-        play_beat_tap()
 
     current_beat += 1
     delay_ms = TEMPOS[state.get("tempo_idx", 1)][1]
     loop_timer_id = root.after(delay_ms, _step_loop_beat)
 
 def clear_loop_grid():
-    any_lit = any(loop_grid[r][c] for r in range(9) for c in range(NUM_BEATS))
+    any_lit = any(loop_grid[r][c] for r in range(8) for c in range(NUM_BEATS))
     if not any_lit:
         play_ui_click()
         speak_text("Loop is already clear!")
         return
     _push_loop_undo()
-    for r in range(9):
+    for r in range(8):
         for c in range(NUM_BEATS):
             loop_grid[r][c] = False
     play_uh_oh()
@@ -948,11 +993,11 @@ def load_preset_loop():
     idx = getattr(load_preset_loop, "idx", 0) % len(PRESET_LOOPS)
     load_preset_loop.idx = idx + 1
     preset = PRESET_LOOPS[idx]
-    for r in range(9):
+    for r in range(8):
         for c in range(NUM_BEATS):
             loop_grid[r][c] = False
     for r, c in preset["cells"]:
-        if 0 <= r < 9 and 0 <= c < NUM_BEATS:
+        if 0 <= r < 8 and 0 <= c < NUM_BEATS:
             loop_grid[r][c] = True
     play_ui_click()
     refresh_loop_grid_ui()
@@ -962,7 +1007,7 @@ def load_preset_loop():
 
 # --- 32-Beat Multi-Page Song Maker, Undo & Visual Gallery ---
 def _comp_snapshot():
-    return [[r, c] for r in range(9) for c in range(COMP_BEATS) if comp_grid[r][c]]
+    return [[r, c] for r in range(8) for c in range(COMP_BEATS) if comp_grid[r][c]]
 
 def _comp_cell_at(x, y):
     w = max(120, comp_canvas.winfo_width())
@@ -974,7 +1019,10 @@ def _comp_cell_at(x, y):
     col_in_page = int((x - label_w) // ((w - label_w) / COMP_PAGE_SIZE))
     disp_row = int((y - head_h) // ((h - head_h) / len(GRID_ROW_ORDER)))
     if 0 <= col_in_page < COMP_PAGE_SIZE and 0 <= disp_row < len(GRID_ROW_ORDER):
-        return (GRID_ROW_ORDER[disp_row], comp_page * COMP_PAGE_SIZE + col_in_page)
+        note_id = GRID_ROW_ORDER[disp_row]
+        if note_id < 8 and is_note_locked(note_id):
+            return None
+        return (note_id, comp_page * COMP_PAGE_SIZE + col_in_page)
     return None
 
 def on_comp_press(event):
@@ -990,8 +1038,6 @@ def on_comp_press(event):
     comp_grid[r][c] = new_val
     if new_val:
         strike_bar(r, from_loop=True) if r < 8 else play_beat_tap()
-    else:
-        play_ui_click()
     refresh_comp_grid_ui()
     _autosave_long_song()
 
@@ -1007,7 +1053,7 @@ def on_comp_drag(event):
     if comp_grid[r][c] != comp_drag_state:
         comp_grid[r][c] = comp_drag_state
         if comp_drag_state:
-            strike_bar(r, from_loop=True) if r < 8 else play_beat_tap()
+            strike_bar(r, from_loop=True)
         refresh_comp_grid_ui()
         _autosave_long_song()
 
@@ -1076,7 +1122,7 @@ def draw_comp_overview(event=None):
         mini_y0 = y0 + hdr_h + 4
         mini_h = (y1 - mini_y0) - 4
         cw = mini_w / 8.0
-        rh = mini_h / 9.0
+        rh = mini_h / 8.0
 
         for disp_r, note_id in enumerate(GRID_ROW_ORDER):
             col_dot = NOTES[note_id]["color"] if note_id < 8 else "#6d4c41"
@@ -1125,19 +1171,29 @@ def refresh_comp_grid_ui(event=None):
         y0 = head_h + disp_row * row_h
         y1 = y0 + row_h
         cy = (y0 + y1) / 2.0
-        base_col = NOTES[note_id]["color"] if note_id < 8 else "#6d4c41"
+        locked = (note_id < 8 and is_note_locked(note_id))
+        base_col = "#90a4ae" if locked else (NOTES[note_id]["color"] if note_id < 8 else "#6d4c41")
 
         comp_canvas.create_rectangle(0, y0, label_w, y1, fill=base_col, outline="#c5b89a", width=1)
         if note_id < 8:
-            # Proportional xylophone bar silhouette (short at High E' -> long at Low C)
             frac = note_id / 7.0
             bar_w = label_w * (0.94 - 0.34 * frac)
             comp_canvas.create_rectangle(
                 3, y0 + 3, 3 + bar_w, y1 - 3,
-                fill=NOTES[note_id]["hi"], stipple="gray25", outline=""
+                fill="#cfd8dc" if locked else NOTES[note_id]["hi"], stipple="gray25", outline=""
             )
-            comp_canvas.create_text(22, cy, text=NOTES[note_id]["icon"], font=(ui_font, 16, "bold"), fill="#fffde7")
-            comp_canvas.create_text(55, cy, text=NOTES[note_id]["name"], font=(ui_font, 11, "bold"), fill="white")
+            comp_canvas.create_text(
+                22, cy,
+                text="🔒" if locked else NOTES[note_id]["icon"],
+                font=(ui_font, 13 if locked else 16, "bold"),
+                fill="#eceff1" if locked else "#fffde7",
+            )
+            comp_canvas.create_text(
+                55, cy,
+                text=NOTES[note_id]["name"],
+                font=(ui_font, 11, "bold"),
+                fill="#eceff1" if locked else "white",
+            )
         else:
             comp_canvas.create_text(label_w / 2.0, cy, text="\u25ce Tap", font=(ui_font, 11, "bold"), fill="white")
 
@@ -1149,16 +1205,22 @@ def refresh_comp_grid_ui(event=None):
             active = comp_grid[note_id][abs_c]
             is_ph = (comp_playing and abs_c == comp_beat)
 
-            cell_bg = "#fff59d" if is_ph else ("#fdf6e3" if c_local % 2 == 0 else "#f3e8ce")
+            if locked:
+                cell_bg = "#cfd8dc"
+            elif is_ph:
+                cell_bg = "#fff59d"
+            else:
+                cell_bg = "#fdf6e3" if c_local % 2 == 0 else "#f3e8ce"
+
             comp_canvas.create_rectangle(x0, y0, x1, y1, fill=cell_bg, outline="#d7cbb0", width=1)
 
             if active:
-                pill_col = "#fdd835" if is_ph else base_col
-                out_col = "#212121" if is_ph else "#fffde7"
+                pill_col = "#90a4ae" if locked else ("#fdd835" if is_ph else base_col)
+                out_col = "#546e7a" if locked else ("#212121" if is_ph else "#fffde7")
                 rx = min(col_w * 0.36, row_h * 0.40)
                 ry = row_h * 0.36
                 comp_canvas.create_oval(cx - rx, cy - ry, cx + rx, cy + ry, fill=pill_col, outline=out_col, width=2)
-            else:
+            elif not locked:
                 comp_canvas.create_oval(cx - 2.5, cy - 2.5, cx + 2.5, cy + 2.5, fill="#b8a88a", outline="")
     draw_comp_overview()
 
@@ -1183,7 +1245,7 @@ def toggle_comp_playback(page_only=False):
     if page_only:
         start_b = comp_page * COMP_PAGE_SIZE
         last_used = start_b + COMP_PAGE_SIZE - 1
-        if not any(comp_grid[r][c] for r in range(9) for c in range(start_b, last_used + 1)):
+        if not any(comp_grid[r][c] for r in range(8) for c in range(start_b, last_used + 1)):
             play_ui_click()
             speak_text("Add notes to this page first!")
             return
@@ -1191,7 +1253,7 @@ def toggle_comp_playback(page_only=False):
         start_b = 0
         last_used = -1
         for c in range(COMP_BEATS):
-            if any(comp_grid[r][c] for r in range(9)):
+            if any(comp_grid[r][c] for r in range(8)):
                 last_used = c
         if last_used < 0:
             play_ui_click()
@@ -1218,8 +1280,6 @@ def _step_comp_beat(last_used):
     for r in range(8):
         if comp_grid[r][comp_beat]:
             strike_bar(r, from_loop=True)
-    if comp_grid[8][comp_beat]:
-        play_beat_tap()
 
     comp_beat += 1
     delay_ms = TEMPOS[state.get("tempo_idx", 1)][1]
@@ -1232,7 +1292,7 @@ def load_full_song_preset():
     load_full_song_preset.idx = p_idx + 1
     preset = FULL_SONG_PRESETS[p_idx]
 
-    has_notes = any(comp_grid[r][c] for r in range(9) for c in range(COMP_BEATS))
+    has_notes = any(comp_grid[r][c] for r in range(8) for c in range(COMP_BEATS))
     if has_notes:
         if len(songs) >= 12:
             play_uh_oh()
@@ -1254,12 +1314,12 @@ def load_full_song_preset():
 
 def clear_comp_grid():
     stop_comp_playback()
-    if not any(comp_grid[r][c] for r in range(9) for c in range(COMP_BEATS)):
+    if not any(comp_grid[r][c] for r in range(8) for c in range(COMP_BEATS)):
         play_ui_click()
         speak_text("Song is already empty!")
         return
     _push_comp_undo()
-    for r in range(9):
+    for r in range(8):
         for c in range(COMP_BEATS):
             comp_grid[r][c] = False
     _autosave_long_song()
@@ -1268,7 +1328,7 @@ def clear_comp_grid():
     status_lbl.config(text="Song cleared! Tap Undo to bring it back.")
 
 def _autosave_loop():
-    state["active_loop"] = [[r, c] for r in range(9) for c in range(NUM_BEATS) if loop_grid[r][c]]
+    state["active_loop"] = [[r, c] for r in range(8) for c in range(NUM_BEATS) if loop_grid[r][c]]
     save_settings()
 
 def _restore_autosaved_loop():
@@ -1279,25 +1339,6 @@ def _restore_autosaved_loop():
 SONG_BADGES = ["\u2605", "\u25b2", "\u25cf", "\u25c6", "\u2665", "\u2600", "\u273f", "\u266a"]
 loop_undo_stack = []
 comp_undo_stack = []
-
-def play_uh_oh():
-    uhoh_path = os.path.join(SOUND_DIR, "uh_oh.wav")
-    if not os.path.exists(uhoh_path):
-        rate = 44100
-        n = int(rate * 0.42)
-        samples = [0.0] * n
-        # Two-syllable descending "uh-oh" pitch glide
-        for st, dur, f_start, f_end in ((0.0, 0.14, 390.0, 355.0), (0.18, 0.22, 330.0, 225.0)):
-            s0 = int(rate * st)
-            s1 = min(n, s0 + int(rate * dur))
-            for i in range(s0, s1):
-                t = (i - s0) / rate
-                frac = t / dur
-                freq = f_start + (f_end - f_start) * frac
-                env = min(1.0, t / 0.015) * math.exp(-t * 5.0)
-                samples[i] += math.sin(2 * math.pi * freq * t) * 0.38 * env
-        _write_wav(uhoh_path, samples, rate)
-    play_wav_file(uhoh_path)
 
 def _update_undo_btn_state():
     if "loop_undo_btn" in globals():
@@ -1324,7 +1365,7 @@ def undo_loop():
     if not loop_undo_stack:
         return
     prev = loop_undo_stack.pop()
-    for r in range(9):
+    for r in range(8):
         for c in range(NUM_BEATS):
             loop_grid[r][c] = prev[r][c]
     _update_undo_btn_state()
@@ -1344,7 +1385,7 @@ def undo_comp():
     if not comp_undo_stack:
         return
     prev = comp_undo_stack.pop()
-    for r in range(9):
+    for r in range(8):
         for c in range(COMP_BEATS):
             comp_grid[r][c] = prev[r][c]
     _update_undo_btn_state()
@@ -1369,7 +1410,7 @@ def _load_active_long_song():
     songs, idx = _ensure_long_songs()
     comp_undo_stack.clear()
     _update_undo_btn_state()
-    for r in range(9):
+    for r in range(8):
         for c in range(COMP_BEATS):
             comp_grid[r][c] = False
     for r, c in songs[idx].get("cells", []):
@@ -1380,7 +1421,7 @@ def _load_active_long_song():
 
 def _autosave_long_song():
     songs, idx = _ensure_long_songs()
-    songs[idx]["cells"] = [[r, c] for r in range(9) for c in range(COMP_BEATS) if comp_grid[r][c]]
+    songs[idx]["cells"] = [[r, c] for r in range(8) for c in range(COMP_BEATS) if comp_grid[r][c]]
     save_settings()
     _update_song_counter_label()
 
@@ -1394,7 +1435,7 @@ def _update_song_counter_label():
 def new_blank_long_song():
     stop_comp_playback()
     songs, idx = _ensure_long_songs()
-    if not any(comp_grid[r][c] for r in range(9) for c in range(COMP_BEATS)):
+    if not any(comp_grid[r][c] for r in range(8) for c in range(COMP_BEATS)):
         play_ui_click()
         set_comp_page(0)
         status_lbl.config(text=f"Ready to compose {songs[idx]['badge']} {songs[idx]['name']}!")
@@ -1589,9 +1630,9 @@ def open_song_gallery():
                 dx = tw * (p_div / 4.0)
                 cv.create_line(dx, 2, dx, th - 2, fill="#d7cbb0", dash=(3, 3))
             cw = tw / float(COMP_BEATS)
-            rh = th / 9.0
+            rh = th / 8.0
             for r_id, c_id in cells:
-                if 0 <= r_id < 9 and 0 <= c_id < COMP_BEATS:
+                if 0 <= r_id < 8 and 0 <= c_id < COMP_BEATS:
                     disp_r = GRID_ROW_ORDER.index(r_id)
                     col_dot = NOTES[r_id]["color"] if r_id < 8 else "#6d4c41"
                     cx = (c_id + 0.5) * cw
@@ -1657,15 +1698,21 @@ def set_mode(new_mode):
         echo_panel.pack(fill=tk.BOTH, expand=True, padx=14, pady=(2, 10))
         start_echo_level(state.get("echo_level_idx", 0), auto_play=True)
 
+def _active_echo_levels():
+    if is_simple_mode():
+        return [lvl for lvl in ECHO_LEVELS if not any(n in LOCKED_IN_SIMPLE for n in lvl["seq"])]
+    return ECHO_LEVELS
+
 def start_echo_level(lvl_idx, auto_play=True):
     global echo_progress, echo_misses
     _cancel_echo_timer()
-    lvl_idx = lvl_idx % len(ECHO_LEVELS)
+    levels = _active_echo_levels()
+    lvl_idx = lvl_idx % len(levels)
     state["echo_level_idx"] = lvl_idx
     save_settings()
     echo_progress = []
     echo_misses = 0
-    lvl = ECHO_LEVELS[lvl_idx]
+    lvl = levels[lvl_idx]
     echo_title_lbl.config(text=f"{lvl['name']}   ★ {state['stars_earned']}")
     _refresh_echo_dots()
     draw_xylophone()
@@ -1674,7 +1721,8 @@ def start_echo_level(lvl_idx, auto_play=True):
         root.after(300, play_echo_demo)
 
 def _refresh_echo_dots():
-    lvl = ECHO_LEVELS[state.get("echo_level_idx", 0)]
+    levels = _active_echo_levels()
+    lvl = levels[state.get("echo_level_idx", 0) % len(levels)]
     seq = lvl["seq"]
     for idx, lbl in enumerate(echo_slot_lbls):
         if idx < len(seq):
@@ -1697,7 +1745,8 @@ def play_echo_demo():
     _refresh_echo_dots()
     echo_demo_playing = True
     draw_xylophone()
-    seq = ECHO_LEVELS[state.get("echo_level_idx", 0)]["seq"]
+    levels = _active_echo_levels()
+    seq = levels[state.get("echo_level_idx", 0) % len(levels)]["seq"]
     status_lbl.config(text="Listen & watch the bars light up...")
 
     def play_step(i=0):
@@ -1718,7 +1767,8 @@ def play_echo_demo():
 
 def _handle_echo_player_tap(note_idx):
     global echo_progress, echo_misses, pitch_hint
-    lvl = ECHO_LEVELS[state.get("echo_level_idx", 0)]
+    levels = _active_echo_levels()
+    lvl = levels[state.get("echo_level_idx", 0) % len(levels)]
     seq = lvl["seq"]
     step = len(echo_progress)
     if step >= len(seq):
@@ -1774,6 +1824,93 @@ def _spawn_star_celebration():
     _ensure_anim_running()
 
 # --- Top Bar Controls & Keyboard Bindings ---
+def _default_free_status():
+    if is_simple_mode():
+        return "Simple Mode (Pentatonic): F & B are locked so every note sounds harmonious! Tap Scale: Simple to unlock all 8."
+    return "Major Scale Mode: All 8 notes (C D E F G A B C') unlocked! Click or drag bars (or press 1–8)."
+
+def _apply_scale_mode(simple):
+    global hovered_bar
+    hovered_bar = -1
+    state["simple_mode"] = bool(simple)
+    save_settings()
+    play_ui_click()
+    scale_btn.config(
+        text="Scale: Simple" if simple else "Scale: Major 8",
+        bg="#6d4c41" if simple else "#00897b",
+    )
+    draw_xylophone()
+    refresh_loop_grid_ui()
+    refresh_comp_grid_ui()
+    if mode == "FREE":
+        status_lbl.config(text=_default_free_status())
+    elif mode == "ECHO":
+        start_echo_level(state.get("echo_level_idx", 0), auto_play=False)
+    speak_text("Simple mode! F and B locked." if simple else "Major scale! All eight notes unlocked.")
+
+def toggle_scale_mode():
+    # Switching back to Simple (locked F & B) needs no gate; unlocking Major 8 requires a parent check
+    if not is_simple_mode():
+        _apply_scale_mode(True)
+        return
+
+    play_ui_click()
+    a = random.randint(4, 9)
+    b = random.randint(3, 8)
+    ans = a + b
+
+    dlg = tk.Toplevel(root)
+    dlg.title("Parent Check")
+    dlg.configure(bg="#fdf6e3")
+    dlg.geometry("420x230+302+185")
+    dlg.transient(root)
+    dlg.grab_set()
+
+    tk.Label(
+        dlg,
+        text="Parent Check to Unlock Major Scale",
+        font=(ui_font, 13, "bold"),
+        bg="#fdf6e3",
+        fg="#3e2723",
+    ).pack(pady=(14, 4))
+
+    tk.Label(
+        dlg,
+        text=f"Unlock F & B (all 8 notes)?\nWhat is {a} + {b}?",
+        font=(ui_font, 12),
+        bg="#fdf6e3",
+        fg="#5c4d36",
+    ).pack(pady=(2, 8))
+
+    ent = tk.Entry(dlg, font=(ui_font, 16, "bold"), justify="center", width=8)
+    ent.pack(pady=4)
+    ent.focus_set()
+
+    err_lbl = tk.Label(dlg, text="", font=(ui_font, 10, "bold"), bg="#fdf6e3", fg="#e53935")
+    err_lbl.pack()
+
+    def confirm_unlock(event=None):
+        if ent.get().strip() == str(ans):
+            dlg.destroy()
+            _apply_scale_mode(False)
+        else:
+            play_uh_oh()
+            err_lbl.config(text="Try again!")
+            ent.delete(0, tk.END)
+
+    ent.bind("<Return>", confirm_unlock)
+
+    btn_row = tk.Frame(dlg, bg="#fdf6e3")
+    btn_row.pack(pady=10)
+    tk.Button(
+        btn_row, text="Unlock", command=confirm_unlock,
+        font=(ui_font, 11, "bold"), bg="#00897b", fg="white", padx=14, pady=5, bd=0, cursor="hand2"
+    ).pack(side=tk.LEFT, padx=8)
+    tk.Button(
+        btn_row, text="Cancel", command=dlg.destroy,
+        font=(ui_font, 11, "bold"), bg="#6d4c41", fg="white", padx=14, pady=5, bd=0, cursor="hand2"
+    ).pack(side=tk.LEFT, padx=8)
+
 def cycle_instrument():
     cur = state.get("instrument", "WOOD")
     nxt = INSTRUMENTS[(INSTRUMENTS.index(cur) + 1) % len(INSTRUMENTS)]
@@ -1839,6 +1976,522 @@ def on_key_press(event):
             stop_comp_playback()
         return "break"
 
+    # --- Magic Touch Sheet Music Card Renderer & Half-Sheet Print Studio ---
+MAGIC_STAFF_STEPS = (-2, -1, 0, 1, 2, 3, 4, 5)  # C4..C5 on treble staff
+
+def _load_pil_font(size, bold=True):
+    sysname = platform.system()
+    if sysname == "Windows":
+        win_fonts = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+        candidates = [
+            os.path.join(win_fonts, "segoeuib.ttf" if bold else "segoeui.ttf"),
+            os.path.join(win_fonts, "arialbd.ttf" if bold else "arial.ttf"),
+        ]
+    elif sysname == "Darwin":
+        candidates = [
+            "/System/Library/Fonts/Supplemental/Arial Bold.ttf" if bold else "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/Library/Fonts/Arial Bold.ttf" if bold else "/Library/Fonts/Arial.ttf",
+        ]
+    else:
+        candidates = [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        ]
+    for path in candidates:
+        if os.path.exists(path):
+            try:
+                return ImageFont.truetype(path, size)
+            except Exception:
+                pass
+    return ImageFont.load_default()
+
+def _eval_cubic(p0, p1, p2, p3, steps=26):
+    pts = []
+    for i in range(steps + 1):
+        t = i / float(steps)
+        mt = 1.0 - t
+        x = (mt ** 3) * p0[0] + 3 * (mt ** 2) * t * p1[0] + 3 * mt * (t ** 2) * p2[0] + (t ** 3) * p3[0]
+        y = (mt ** 3) * p0[1] + 3 * (mt ** 2) * t * p1[1] + 3 * mt * (t ** 2) * p2[1] + (t ** 3) * p3[1]
+        pts.append((x, y))
+    return pts
+
+def _draw_treble_clef(d, cx, top_line_y, line_gap):
+    ink = "#1F2937"
+    lw = max(4, int(round(line_gap * 0.24)))
+    r = lw / 2.0
+
+    def pt(nx, ny):
+        return (cx + nx * line_gap, top_line_y + ny * line_gap)
+
+    beziers = [
+        (pt(0.05, 3.00), pt(0.55, 2.55), pt(0.88, 3.15), pt(0.52, 3.72)),
+        (pt(0.52, 3.72), pt(0.05, 4.25), pt(-1.05, 3.90), pt(-0.98, 2.85)),
+        (pt(-0.98, 2.85), pt(-0.90, 1.85), pt(0.62, 0.90), pt(0.58, -0.45)),
+        (pt(0.58, -0.45), pt(0.55, -1.35), pt(-0.12, -1.45), pt(-0.16, -0.55)),
+        (pt(-0.16, -0.55), pt(-0.20, 0.85), pt(0.08, 3.55), pt(0.02, 4.95)),
+        (pt(0.02, 4.95), pt(-0.04, 5.55), pt(-0.62, 5.58), pt(-0.68, 5.05)),
+    ]
+
+    full_path = []
+    for seg_idx, (p0, p1, p2, p3) in enumerate(beziers):
+        seg_pts = _eval_cubic(p0, p1, p2, p3, steps=26)
+        if seg_idx > 0:
+            seg_pts = seg_pts[1:]
+        full_path.extend(seg_pts)
+
+    d.line(full_path, fill=ink, width=lw, joint="curve")
+    sx, sy = full_path[0]
+    d.ellipse([sx - r, sy - r, sx + r, sy + r], fill=ink)
+    ex, ey = full_path[-1]
+    finial_r = lw * 0.95
+    d.ellipse([ex - finial_r, ey - finial_r, ex + finial_r, ey + finial_r], fill=ink)
+
+def _draw_quarter_rest(d, cx, mid_y, line_gap):
+    ink = "#6B7280"
+    lw = max(3, int(line_gap * 0.20))
+    g = line_gap * 0.55
+    pts = [
+        (cx - g * 0.35, mid_y - g * 1.3),
+        (cx + g * 0.45, mid_y - g * 0.45),
+        (cx - g * 0.35, mid_y + g * 0.25),
+        (cx + g * 0.40, mid_y + g * 1.05),
+    ]
+    d.line(pts, fill=ink, width=lw, joint="curve")
+    d.arc(
+        [cx - g * 0.45, mid_y + g * 0.85, cx + g * 0.35, mid_y + g * 1.65],
+        start=60, end=250, fill=ink, width=lw,
+    )
+
+def render_music_card(song, custom_title=None, show_letters=True, width=1700, height=1100):
+    """Renders a half-sheet (8.5x5.5 in @ 200 DPI) color-coded Magic Touch music card."""
+    img = Image.new("RGB", (width, height), "#FFFDF7")
+    d = ImageDraw.Draw(img)
+
+    margin = 24
+    d.rounded_rectangle(
+        [margin, margin, width - margin, height - margin],
+        radius=32, fill="#FFFDF7", outline="#2E7D32", width=7,
+    )
+    d.rounded_rectangle(
+        [margin + 13, margin + 13, width - margin - 13, height - margin - 13],
+        radius=22, outline="#AED581", width=3,
+    )
+
+    hdr_x0, hdr_y0 = margin + 26, margin + 22
+    hdr_x1, hdr_y1 = width - margin - 26, margin + 104
+    d.rounded_rectangle([hdr_x0, hdr_y0, hdr_x1, hdr_y1], radius=16, fill="#F1F8E9", outline="#C5E1A5", width=3)
+
+    title_font = _load_pil_font(38, bold=True)
+    note_font = _load_pil_font(20, bold=True)
+    legend_font = _load_pil_font(21, bold=True)
+
+    title_txt = (custom_title if custom_title is not None else song.get("name", "My Song")).strip() or "My Song"
+    d.text((hdr_x0 + 24, (hdr_y0 + hdr_y1) // 2), title_txt, font=title_font, fill="#1B5E20", anchor="lm")
+
+    dot_r = 12
+    rx = hdr_x1 - 26 - (len(NOTES) - 1) * 32
+    ry = (hdr_y0 + hdr_y1) // 2
+    for i, mn in enumerate(NOTES):
+        cx = rx + i * 32
+        d.ellipse([cx - dot_r, ry - dot_r, cx + dot_r, ry + dot_r], fill=mn["color"], outline="#263238", width=2)
+
+    total_beats = int(song.get("beats", 8))
+    beats_per_row = 8
+    num_rows = 1 if total_beats <= 8 else 4
+
+    beat_notes = {b: [] for b in range(total_beats)}
+    for cell in song.get("cells", []):
+        if len(cell) >= 2:
+            r_id, c_id = int(cell[0]), int(cell[1])
+            if 0 <= c_id < total_beats and 0 <= r_id < 8:
+                beat_notes[c_id].append(r_id)
+    for b in beat_notes:
+        beat_notes[b] = sorted(set(beat_notes[b]))
+
+    if num_rows == 4:
+        last_used_beat = 0
+        for b in range(total_beats):
+            if beat_notes[b]:
+                last_used_beat = b
+        num_rows = max(1, (last_used_beat // beats_per_row) + 1)
+
+    legend_h = 104
+    systems_top = hdr_y1 + 22
+    systems_bot = height - margin - legend_h - 14
+    avail_h = systems_bot - systems_top
+    sys_h = avail_h / float(num_rows)
+
+    line_gap = min(22, max(14, int(sys_h * 0.135)))
+    note_r = int(line_gap * 0.80)
+
+    staff_left = margin + 42
+    staff_right = width - margin - 42
+
+    for row_idx in range(num_rows):
+        row_center_y = systems_top + (row_idx + 0.5) * sys_h
+        top_line_y = row_center_y - 2.0 * line_gap
+        bot_line_y = top_line_y + 4.0 * line_gap
+
+        for k in range(5):
+            ly = top_line_y + k * line_gap
+            d.line([(staff_left, ly), (staff_right, ly)], fill="#37474F", width=2)
+
+        d.line([(staff_left, top_line_y), (staff_left, bot_line_y)], fill="#1F2937", width=4)
+        if row_idx == num_rows - 1:
+            d.line([(staff_right - 9, top_line_y), (staff_right - 9, bot_line_y)], fill="#1F2937", width=3)
+            d.line([(staff_right, top_line_y), (staff_right, bot_line_y)], fill="#1F2937", width=7)
+        else:
+            d.line([(staff_right, top_line_y), (staff_right, bot_line_y)], fill="#1F2937", width=4)
+
+        clef_x = staff_left + 42
+        _draw_treble_clef(d, clef_x, top_line_y, line_gap)
+        notes_start_x = staff_left + 94
+
+        usable_w = (staff_right - 22) - notes_start_x
+        mid_bar_x = notes_start_x + usable_w * 0.5
+        d.line([(mid_bar_x, top_line_y), (mid_bar_x, bot_line_y)], fill="#455A64", width=3)
+
+        half_w = usable_w * 0.5
+        for local_b in range(beats_per_row):
+            abs_b = row_idx * beats_per_row + local_b
+            if local_b < 4:
+                bx = notes_start_x + (local_b + 0.5) * (half_w / 4.0)
+            else:
+                bx = mid_bar_x + ((local_b - 4) + 0.5) * (half_w / 4.0)
+
+            n_ids = beat_notes.get(abs_b, [])
+            if not n_ids:
+                _draw_quarter_rest(d, bx, top_line_y + 2.0 * line_gap, line_gap)
+                continue
+
+            for nid in n_ids:
+                mn = NOTES[nid]
+                step = MAGIC_STAFF_STEPS[nid]
+                ny = bot_line_y - step * (line_gap * 0.5)
+                txt_col = "#212121" if nid in (2, 4) else "#FFFFFF"
+
+                if nid == 0:
+                    lw_led = int(note_r * 1.65)
+                    d.line([(bx - lw_led, ny), (bx + lw_led, ny)], fill="#1F2937", width=3)
+
+                d.ellipse(
+                    [bx - note_r, ny - note_r, bx + note_r, ny + note_r],
+                    fill=mn["color"], outline="#1F2937", width=3,
+                )
+                if show_letters:
+                    d.text((bx, ny), mn["name"], font=note_font, fill=txt_col, anchor="mm")
+
+    leg_x0, leg_y0 = margin + 26, height - margin - legend_h
+    leg_x1, leg_y1 = width - margin - 26, height - margin - 20
+    d.rounded_rectangle([leg_x0, leg_y0, leg_x1, leg_y1], radius=16, fill="#F5F5F4", outline="#D6D3D1", width=2)
+
+    slot_w = (leg_x1 - leg_x0 - 28) / float(len(NOTES))
+    cy = (leg_y0 + leg_y1) // 2
+    kr = 22
+    for i, mn in enumerate(NOTES):
+        kx = leg_x0 + 14 + (i + 0.5) * slot_w
+        txt_col = "#212121" if i in (2, 4) else "#FFFFFF"
+        d.ellipse([kx - kr, cy - kr, kx + kr, cy + kr], fill=mn["color"], outline="#1F2937", width=3)
+        d.text((kx, cy), mn["name"], font=legend_font, fill=txt_col, anchor="mm")
+
+    return img
+
+def _collect_exportable_songs():
+    _autosave_loop()
+    _autosave_long_song()
+    songs = []
+    loop_cells = [[r, c] for r in range(8) for c in range(NUM_BEATS) if loop_grid[r][c]]
+    songs.append({
+        "kind": "8-Beat Loop",
+        "name": "My 8-Beat Loop",
+        "beats": NUM_BEATS,
+        "cells": loop_cells,
+    })
+    long_songs, active_idx = _ensure_long_songs()
+    for idx, s in enumerate(long_songs):
+        songs.append({
+            "kind": "32-Beat Song",
+            "name": s.get("name", f"My Song {idx + 1}"),
+            "beats": COMP_BEATS,
+            "cells": s.get("cells", []),
+        })
+    default_sel = 0 if mode != "COMPOSE" else min(len(songs) - 1, 1 + active_idx)
+    return songs, default_sel
+
+def compose_print_sheet(card1, card2=None):
+    """Composes a US Letter sheet @ 200 DPI (1700x2200) with 1 half-sheet card or 2 stacked half-sheet cards."""
+    sheet = Image.new("RGB", (1700, 2200), "#FFFFFF")
+    sheet.paste(card1, (0, 0))
+    d = ImageDraw.Draw(sheet)
+    # Dashed fold / cut guide at mid-page (5.5 in = 1100 px)
+    for x in range(28, 1672, 28):
+        d.line([(x, 1100), (x + 14, 1100)], fill="#9E9E9E", width=2)
+    if card2 is not None:
+        sheet.paste(card2, (0, 1100))
+    return sheet
+
+def open_print_preview():
+    if loop_playing:
+        stop_playback()
+    if comp_playing:
+        stop_comp_playback()
+    _cancel_echo_timer()
+    play_ui_click()
+
+    songs, default_sel = _collect_exportable_songs()
+
+    win = tk.Toplevel(root)
+    win.title("Print & Export Sheet Music Card")
+    win.configure(bg="#dfd3b8")
+    win.attributes("-fullscreen", True)
+    win.grab_set()
+
+    sel1 = tk.IntVar(value=default_sel)
+    title1_var = tk.StringVar(value=songs[default_sel]["name"])
+
+    two_up_var = tk.BooleanVar(value=False)
+    default_sel2 = (default_sel + 1) % len(songs)
+    sel2 = tk.IntVar(value=default_sel2)
+    title2_var = tk.StringVar(value=songs[default_sel2]["name"])
+
+    show_letters_var = tk.BooleanVar(value=True)
+    current_sheet = {"img": None}
+    preview_ref = {"photo": None}
+    suppress = {"flag": False}
+
+    # Top Bar: Title + Back
+    hdr = tk.Frame(win, bg="#cbbba0", pady=6, padx=12)
+    hdr.pack(fill=tk.X)
+
+    tk.Label(
+        hdr, text="Print Preview — Half-Sheet Music Cards (8.5\" × 5.5\")",
+        font=(ui_font, 13, "bold"), bg="#cbbba0", fg="#3e2723"
+    ).pack(side=tk.LEFT)
+
+    tk.Button(
+        hdr, text="✕ Back", command=win.destroy,
+        font=(ui_font, 11, "bold"), bg="#e53935", fg="white", padx=14, pady=4, bd=0, takefocus=0, cursor="hand2"
+    ).pack(side=tk.RIGHT)
+
+    # Row 1: Top Half-Sheet Card Selector & Editable Title
+    row1 = tk.Frame(win, bg="#e8dec5", pady=5, padx=12)
+    row1.pack(fill=tk.X)
+
+    tk.Label(row1, text="Top Half:", font=(ui_font, 10, "bold"), bg="#e8dec5", fg="#1b5e20").pack(side=tk.LEFT, padx=(0, 6))
+    kind1_lbl = tk.Label(row1, text="", font=(ui_font, 10, "bold"), bg="#fff8e1", fg="#1b5e20", padx=8, pady=2, relief=tk.RIDGE, bd=2)
+
+    def pick_song1(delta):
+        play_ui_click()
+        idx = (sel1.get() + delta) % len(songs)
+        sel1.set(idx)
+        suppress["flag"] = True
+        title1_var.set(songs[idx]["name"])
+        suppress["flag"] = False
+        refresh_preview()
+
+    tk.Button(row1, text="◀", command=lambda: pick_song1(-1), font=(ui_font, 10, "bold"), bg="#1565c0", fg="white", padx=8, pady=2, bd=0, takefocus=0, cursor="hand2").pack(side=tk.LEFT, padx=2)
+    kind1_lbl.pack(side=tk.LEFT, padx=3)
+    tk.Button(row1, text="▶", command=lambda: pick_song1(1), font=(ui_font, 10, "bold"), bg="#1565c0", fg="white", padx=8, pady=2, bd=0, takefocus=0, cursor="hand2").pack(side=tk.LEFT, padx=(2, 8))
+
+    tk.Label(row1, text="Title:", font=(ui_font, 10, "bold"), bg="#e8dec5", fg="#3e2723").pack(side=tk.LEFT)
+    ent1 = tk.Entry(row1, textvariable=title1_var, font=(ui_font, 11, "bold"), bg="#fffdf7", fg="#1b5e20", width=22, relief=tk.SUNKEN, bd=2)
+    ent1.pack(side=tk.LEFT, padx=(4, 10))
+
+    tk.Checkbutton(
+        row1, text="Letters", variable=show_letters_var, command=lambda: refresh_preview(),
+        font=(ui_font, 10, "bold"), bg="#e8dec5", fg="#3e2723", selectcolor="#fff8e1", takefocus=0, cursor="hand2"
+    ).pack(side=tk.LEFT, padx=4)
+
+    tk.Checkbutton(
+        row1, text="+ 2nd Song on Bottom Half", variable=two_up_var, command=lambda: _toggle_two_up(),
+        font=(ui_font, 10, "bold"), bg="#e8dec5", fg="#1565c0", selectcolor="#fff8e1", takefocus=0, cursor="hand2"
+    ).pack(side=tk.LEFT, padx=6)
+
+    # Row 2: Optional Bottom Half-Sheet Card Selector (shown when 2nd Song is checked)
+    row2 = tk.Frame(win, bg="#dfd3b8", pady=5, padx=12)
+    tk.Label(row2, text="Bottom Half:", font=(ui_font, 10, "bold"), bg="#dfd3b8", fg="#1565c0").pack(side=tk.LEFT, padx=(0, 6))
+    kind2_lbl = tk.Label(row2, text="", font=(ui_font, 10, "bold"), bg="#fff8e1", fg="#1565c0", padx=8, pady=2, relief=tk.RIDGE, bd=2)
+
+    def pick_song2(delta):
+        play_ui_click()
+        idx = (sel2.get() + delta) % len(songs)
+        sel2.set(idx)
+        suppress["flag"] = True
+        title2_var.set(songs[idx]["name"])
+        suppress["flag"] = False
+        refresh_preview()
+
+    tk.Button(row2, text="◀", command=lambda: pick_song2(-1), font=(ui_font, 10, "bold"), bg="#1565c0", fg="white", padx=8, pady=2, bd=0, takefocus=0, cursor="hand2").pack(side=tk.LEFT, padx=2)
+    kind2_lbl.pack(side=tk.LEFT, padx=3)
+    tk.Button(row2, text="▶", command=lambda: pick_song2(1), font=(ui_font, 10, "bold"), bg="#1565c0", fg="white", padx=8, pady=2, bd=0, takefocus=0, cursor="hand2").pack(side=tk.LEFT, padx=(2, 8))
+
+    tk.Label(row2, text="Title:", font=(ui_font, 10, "bold"), bg="#dfd3b8", fg="#3e2723").pack(side=tk.LEFT)
+    ent2 = tk.Entry(row2, textvariable=title2_var, font=(ui_font, 11, "bold"), bg="#fffdf7", fg="#1565c0", width=22, relief=tk.SUNKEN, bd=2)
+    ent2.pack(side=tk.LEFT, padx=(4, 8))
+
+    def _on_title_edit(*_args):
+        if not suppress["flag"]:
+            refresh_preview()
+
+    title1_var.trace_add("write", _on_title_edit)
+    title2_var.trace_add("write", _on_title_edit)
+
+    def _toggle_two_up():
+        play_ui_click()
+        if two_up_var.get():
+            row2.pack(fill=tk.X, after=row1)
+        else:
+            row2.pack_forget()
+        refresh_preview()
+
+    # Action Bar: Status + Parent-Gated Print & Export PDF
+    act_bar = tk.Frame(win, bg="#ede4ce", pady=6, padx=12)
+    act_bar.pack(fill=tk.X)
+
+    prev_status = tk.Label(
+        act_bar, text="Edit titles above, then Print or Export PDF (Parent Check required).",
+        font=(ui_font, 10, "bold"), bg="#ede4ce", fg="#4e342e"
+    )
+    prev_status.pack(side=tk.LEFT)
+
+    def _safe_name(txt):
+        cleaned = "".join(ch if ch.isalnum() or ch in (" ", "-", "_") else "_" for ch in txt).strip()
+        return cleaned.replace(" ", "_") or "xylo_card"
+
+    def _do_print_to_printer():
+        if current_sheet["img"] is None:
+            return
+        t1 = title1_var.get().strip() or songs[sel1.get()]["name"]
+        pdf_path = os.path.join(EXPORT_DIR, _safe_name(t1) + "_print.pdf")
+        current_sheet["img"].save(pdf_path, "PDF", resolution=200.0)
+        sysname = platform.system()
+        try:
+            if sysname in ("Linux", "Darwin") and shutil.which("lp"):
+                subprocess.Popen(["lp", "-o", "PageSize=Letter", pdf_path], stderr=subprocess.DEVNULL)
+                prev_status.config(text=f"Sent '{t1}' sheet to printer!")
+                speak_text("Printing music card!")
+            elif sysname == "Windows":
+                os.startfile(pdf_path, "print")
+                prev_status.config(text=f"Sent '{t1}' sheet to Windows print queue!")
+            else:
+                prev_status.config(text=f"Saved print-ready PDF: {pdf_path}")
+        except Exception as e:
+            prev_status.config(text=f"Saved PDF ({e})")
+
+    def _do_export_pdf():
+        if current_sheet["img"] is None:
+            return
+        t1 = title1_var.get().strip() or songs[sel1.get()]["name"]
+        default_file = _safe_name(t1) + ("_2cards.pdf" if two_up_var.get() else "_halfsheet.pdf")
+        path = filedialog.asksaveasfilename(
+            parent=win,
+            initialdir=EXPORT_DIR,
+            initialfile=default_file,
+            defaultextension=".pdf",
+            filetypes=[("PDF Document", "*.pdf")],
+        )
+        if path:
+            current_sheet["img"].save(path, "PDF", resolution=200.0)
+            prev_status.config(text=f"Exported PDF: {os.path.basename(path)}")
+            speak_text("Saved PDF!")
+
+    def ask_parent_print_or_pdf(action_kind):
+        play_ui_click()
+        a = random.randint(4, 9)
+        b = random.randint(3, 8)
+        ans = a + b
+        verb = "Print Card" if action_kind == "PRINT" else "Export PDF"
+
+        dlg = tk.Toplevel(win)
+        dlg.title("Parent Check")
+        dlg.configure(bg="#fdf6e3")
+        dlg.geometry("420x230+302+185")
+        dlg.transient(win)
+        dlg.grab_set()
+
+        tk.Label(
+            dlg, text=f"Parent Check to {verb}",
+            font=(ui_font, 13, "bold"), bg="#fdf6e3", fg="#3e2723"
+        ).pack(pady=(14, 4))
+
+        tk.Label(
+            dlg, text=f"What is {a} + {b}?",
+            font=(ui_font, 13), bg="#fdf6e3", fg="#5c4d36"
+        ).pack(pady=(2, 8))
+
+        ent = tk.Entry(dlg, font=(ui_font, 16, "bold"), justify="center", width=8)
+        ent.pack(pady=4)
+        ent.focus_set()
+
+        err_lbl = tk.Label(dlg, text="", font=(ui_font, 10, "bold"), bg="#fdf6e3", fg="#e53935")
+        err_lbl.pack()
+
+        def verify(event=None):
+            if ent.get().strip() == str(ans):
+                dlg.destroy()
+                if action_kind == "PRINT":
+                    _do_print_to_printer()
+                else:
+                    _do_export_pdf()
+            else:
+                play_uh_oh()
+                err_lbl.config(text="Try again!")
+                ent.delete(0, tk.END)
+
+        ent.bind("<Return>", verify)
+
+        btn_row = tk.Frame(dlg, bg="#fdf6e3")
+        btn_row.pack(pady=10)
+        tk.Button(
+            btn_row, text=verb, command=verify,
+            font=(ui_font, 11, "bold"), bg="#2e7d32" if action_kind == "PRINT" else "#8e24aa",
+            fg="white", padx=14, pady=5, bd=0, cursor="hand2"
+        ).pack(side=tk.LEFT, padx=8)
+        tk.Button(
+            btn_row, text="Cancel", command=dlg.destroy,
+            font=(ui_font, 11, "bold"), bg="#6d4c41", fg="white", padx=14, pady=5, bd=0, cursor="hand2"
+        ).pack(side=tk.LEFT, padx=8)
+
+    act_btn = {"font": (ui_font, 11, "bold"), "fg": "white", "padx": 14, "pady": 4, "bd": 0, "takefocus": 0, "cursor": "hand2"}
+    tk.Button(act_bar, text="🖨 Print", command=lambda: ask_parent_print_or_pdf("PRINT"), bg="#2e7d32", **act_btn).pack(side=tk.RIGHT, padx=4)
+    tk.Button(act_bar, text="Export PDF", command=lambda: ask_parent_print_or_pdf("PDF"), bg="#8e24aa", **act_btn).pack(side=tk.RIGHT, padx=4)
+
+    # Live US Letter Sheet Preview Canvas (showing half-sheet card + optional 2nd card)
+    prev_wrap = tk.Frame(win, bg="#c5b89a", padx=6, pady=6)
+    prev_wrap.pack(fill=tk.BOTH, expand=True, padx=14, pady=(4, 10))
+
+    prev_canvas = tk.Canvas(prev_wrap, bg="#dfd3b8", highlightthickness=0)
+    prev_canvas.pack(fill=tk.BOTH, expand=True)
+
+    def refresh_preview(event=None):
+        s1 = songs[sel1.get()]
+        kind1_lbl.config(text=f"{sel1.get() + 1}/{len(songs)}: {s1['kind']}")
+        c1 = render_music_card(s1, custom_title=title1_var.get(), show_letters=show_letters_var.get())
+
+        c2 = None
+        if two_up_var.get():
+            s2 = songs[sel2.get()]
+            kind2_lbl.config(text=f"{sel2.get() + 1}/{len(songs)}: {s2['kind']}")
+            c2 = render_music_card(s2, custom_title=title2_var.get(), show_letters=show_letters_var.get())
+
+        sheet = compose_print_sheet(c1, c2)
+        current_sheet["img"] = sheet
+
+        cw = max(200, prev_canvas.winfo_width())
+        ch = max(140, prev_canvas.winfo_height())
+        scale = min((cw - 16) / float(sheet.width), (ch - 16) / float(sheet.height))
+        nw = max(80, int(sheet.width * scale))
+        nh = max(60, int(sheet.height * scale))
+        resized = sheet.resize((nw, nh), Image.Resampling.LANCZOS)
+        photo = ImageTk.PhotoImage(resized)
+        preview_ref["photo"] = photo
+
+        prev_canvas.delete("all")
+        prev_canvas.create_image(cw // 2, ch // 2, image=photo, anchor="center")
+
+    prev_canvas.bind("<Configure>", refresh_preview)
+    refresh_preview()
+
 # --- Startup & Main Window (1024x600 Fullscreen) ---
 generate_xylo_sounds()
 
@@ -1864,6 +2517,17 @@ echo_btn.pack(side=tk.LEFT, padx=4)
 
 comp_btn = tk.Button(top_bar, text="Song Maker", command=lambda: set_mode("COMPOSE"), bg="#546e7a", relief=tk.FLAT, bd=0, **top_btn)
 comp_btn.pack(side=tk.LEFT, padx=4)
+
+scale_btn = tk.Button(
+    top_bar,
+    text="Scale: Simple" if is_simple_mode() else "Scale: Major 8",
+    command=toggle_scale_mode,
+    bg="#6d4c41" if is_simple_mode() else "#00897b",
+    relief=tk.FLAT,
+    bd=0,
+    **top_btn,
+)
+scale_btn.pack(side=tk.LEFT, padx=(8, 4))
 
 inst_btn = tk.Button(
     top_bar,
@@ -1899,10 +2563,21 @@ voice_btn = tk.Button(
 )
 voice_btn.pack(side=tk.RIGHT, padx=4)
 
+print_btn = tk.Button(
+    top_bar,
+    text="🖨 Print",
+    command=open_print_preview,
+    bg="#2e7d32",
+    relief=tk.FLAT,
+    bd=0,
+    **top_btn,
+)
+print_btn.pack(side=tk.RIGHT, padx=4)
+
 # Status / Prompt Banner
 status_lbl = tk.Label(
     root,
-    text="Free Play! Click or drag across rainbow bars (or press 1–8) and build a loop below.",
+    text=_default_free_status(),
     font=(ui_font, 11, "bold"),
     bg="#ede4ce",
     fg="#5c4d36",
