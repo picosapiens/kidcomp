@@ -53,14 +53,26 @@ APPS = [
     ("Calc",         "kidscalc",     "kidscalc.py",     True, "#746785"),  # Muted plum
     ("Dictionary",   "kidsdict",     "kidsdict.py",     True, "#566573"),  # Cool charcoal
     ("Wikipedia",    "kidswiki",     "kidswiki.py",     True, "#54728C"),  # Steel blue
-    ("Tiles",       "kidstiles",    "kidstiles.py",     True, "#8A715B"),
+    ("Tiles",        "kidstiles",    "kidstiles.py",    True, "#8A715B"),  # Warm walnut
 ]
 
 BG_COLOR = "#252A30"
 TEXT_COLOR = "#F4F6F7"
+IDLE_BORDER = "#363D45"
+HOVER_BORDER = "#FFD54F"  # Bright warm gold selection frame
 FULLSCREEN_EXTERNAL_APPS = {"ktuberling", "klettres"}
 GRID_COLS = 4
 ICON_SIZE = 72
+
+
+def _lighten_hex(hex_color, amount=0.28):
+    """Blends a hex RGB color toward white by `amount` (0.0–1.0) for crisp hover states."""
+    h = hex_color.lstrip("#")
+    r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    r = min(255, int(r + (255 - r) * amount))
+    g = min(255, int(g + (255 - g) * amount))
+    b = min(255, int(b + (255 - b) * amount))
+    return f"#{r:02X}{g:02X}{b:02X}"
 
 
 def _acquire_lock(path):
@@ -117,6 +129,7 @@ class KidsLauncher:
 
         self.launching = False
         self.icon_refs = []
+        self.tiles = []
         self.build_ui()
 
     def parent_exit(self, event=None):
@@ -141,6 +154,14 @@ class KidsLauncher:
                     pass
         return None
 
+    def _on_tile_enter(self, frame, btn, hover_bg):
+        frame.configure(bg=HOVER_BORDER)
+        btn.configure(bg=hover_bg, activebackground=hover_bg, fg="#FFFFFF")
+
+    def _on_tile_leave(self, frame, btn, base_bg):
+        frame.configure(bg=IDLE_BORDER)
+        btn.configure(bg=base_bg, activebackground=base_bg, fg=TEXT_COLOR)
+
     def build_ui(self):
         container = tk.Frame(self.root, bg=BG_COLOR)
         container.pack(fill="both", expand=True, padx=24, pady=20)
@@ -160,17 +181,21 @@ class KidsLauncher:
             r = idx // GRID_COLS
             c = idx % GRID_COLS
             photo = self.load_icon(icon_name)
+            hover_color = _lighten_hex(color, 0.28)
+
+            # Frame acts as a reliable 5px border ring across X11/Windows/macOS
+            frame = tk.Frame(container, bg=IDLE_BORDER, padx=5, pady=5)
+            frame.grid(row=r, column=c, sticky="nsew", padx=8, pady=8)
 
             btn_kwargs = {
                 "text": label,
                 "font": ("Sans", 18, "bold"),
                 "fg": TEXT_COLOR,
                 "bg": color,
-                "activebackground": color,
-                "activeforeground": TEXT_COLOR,
+                "activebackground": hover_color,
+                "activeforeground": "#FFFFFF",
                 "relief": "flat",
-                "highlightthickness": 2,
-                "highlightbackground": "#363D45",
+                "highlightthickness": 0,
                 "bd": 0,
                 "cursor": "hand2",
                 "takefocus": 0,
@@ -181,8 +206,19 @@ class KidsLauncher:
                 btn_kwargs["compound"] = "top"
                 btn_kwargs["pady"] = 8
 
-            btn = tk.Button(container, **btn_kwargs)
-            btn.grid(row=r, column=c, sticky="nsew", padx=12, pady=12)
+            btn = tk.Button(frame, **btn_kwargs)
+            btn.pack(fill="both", expand=True)
+
+            frame.bind("<Enter>", lambda e, f=frame, b=btn, hc=hover_color: self._on_tile_enter(f, b, hc))
+            frame.bind("<Leave>", lambda e, f=frame, b=btn, bc=color: self._on_tile_leave(f, b, bc))
+            btn.bind("<Enter>", lambda e, f=frame, b=btn, hc=hover_color: self._on_tile_enter(f, b, hc))
+            btn.bind("<Leave>", lambda e, f=frame, b=btn, bc=color: self._on_tile_leave(f, b, bc))
+            self.tiles.append((frame, btn, color))
+
+    def _reset_all_hover(self):
+        for frame, btn, base_bg in self.tiles:
+            frame.configure(bg=IDLE_BORDER)
+            btn.configure(bg=base_bg, activebackground=base_bg, fg=TEXT_COLOR)
 
     def _force_wmctrl_fullscreen(self, app_name):
         for _ in range(32):
@@ -234,6 +270,7 @@ class KidsLauncher:
         finally:
             _release_lock(lock_fd, LOCK_FILE)
             self.launching = False
+            self._reset_all_hover()
             self.root.deiconify()
             self.root.attributes("-fullscreen", True)
             self.root.lift()
