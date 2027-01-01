@@ -11,12 +11,14 @@ python build_story_assets.py
 ```
 
 In Windows:
+
 Install Python if you haven't already, and then run:
 ```
 py -m pip install fcntl
+python build_story_assets.py
 ```
 
-Also download ```.zim``` files for Simple English Wikipedia (with photos) and Wiktionary into the project directory.
+Also download ```.zim``` files for Simple English Wikipedia (with photos) and Wiktionary into the project directory. The dictionary app will be slow to start up the first time while it processes the zim archive.
 
 # Usage #
 
