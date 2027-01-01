@@ -14,7 +14,7 @@ In Windows:
 
 Install Python if you haven't already, and then run:
 ```
-py -m pip install fcntl
+py -m pip install fcntl sounddevice
 python build_story_assets.py
 ```
 
