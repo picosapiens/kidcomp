@@ -54,6 +54,7 @@ APPS = [
     ("Dictionary",   "kidsdict",     "kidsdict.py",     True, "#566573"),  # Cool charcoal
     ("Wikipedia",    "kidswiki",     "kidswiki.py",     True, "#54728C"),  # Steel blue
     ("Tiles",        "kidstiles",    "kidstiles.py",    True, "#8A715B"),  # Warm walnut
+    ("Marble Lab",   "kidsmarble",   "kidsmarble.py",   True, "#5E8371"),  # Sage green
 ]
 
 BG_COLOR = "#252A30"
@@ -61,7 +62,7 @@ TEXT_COLOR = "#F4F6F7"
 IDLE_BORDER = "#363D45"
 HOVER_BORDER = "#FFD54F"  # Bright warm gold selection frame
 FULLSCREEN_EXTERNAL_APPS = {"ktuberling", "klettres"}
-GRID_COLS = 4
+GRID_COLS = 5
 ICON_SIZE = 72
 
 
